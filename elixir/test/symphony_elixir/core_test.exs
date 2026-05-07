@@ -970,6 +970,8 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "This is an unattended orchestration session."
     assert prompt =~ "Only stop early for a true blocker"
     assert prompt =~ "Do not include \"next steps for user\""
+    assert prompt =~ "If no repository changes are required to complete the ticket, run the no-change Done flow"
+    assert prompt =~ "Move the issue directly to `Done`. Do not create a PR"
     assert prompt =~ "`In Review` -> PR is attached and validated; run the automatic merge gate"
     assert prompt =~ "If the automatic merge gate passes, move the issue to `Merging`"
     assert prompt =~ "open and follow `.codex/skills/land/SKILL.md`"

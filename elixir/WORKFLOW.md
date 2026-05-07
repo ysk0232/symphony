@@ -85,6 +85,7 @@ The agent should be able to talk to Linear, either via a configured Linear MCP s
 - Treat a single persistent Linear comment as the source of truth for progress.
 - Use that single workpad comment for all progress and handoff notes; do not post separate "done"/summary comments.
 - Treat any ticket-authored `Validation`, `Test Plan`, or `Testing` section as non-negotiable acceptance input: mirror it in the workpad and execute it before considering the work complete.
+- If a ticket is complete without repository changes, do not create a PR or move to `In Review`; document the no-change evidence in the workpad and move the ticket directly to `Done`.
 - When meaningful out-of-scope improvements are discovered during execution,
   file a separate Linear issue instead of expanding scope. The follow-up issue
   must include a clear title, description, and acceptance criteria, be placed in
@@ -108,7 +109,8 @@ The agent should be able to talk to Linear, either via a configured Linear MCP s
 - `Backlog` -> out of scope for this workflow; do not modify.
 - `Todo` -> queued; immediately transition to `In Progress` before active work.
   - Special case: if a PR is already attached, treat as feedback/rework loop (run full PR feedback sweep, address or explicitly push back, revalidate, return to `In Review`).
-- `In Progress` -> implementation actively underway.
+- `In Progress` -> implementation or no-change validation actively underway.
+- `Done` direct from `In Progress` -> allowed only when acceptance criteria and required validation are satisfied without repository changes, with no-change evidence recorded in the workpad.
 - `In Review` -> PR is attached and validated; run the automatic merge gate. If validation and PR checks are green, move to `Merging`.
 - `Human Review` -> legacy/manual review state. Treat it like `In Review` unless the issue or PR explicitly requires manual approval.
 - `Merging` -> execute the `land` skill flow (do not call `gh pr merge` directly), then move to `Done` after the PR is merged.
@@ -218,26 +220,32 @@ Use this only when completion is blocked by missing required tools or missing au
     - Document these temporary proof steps and outcomes in the workpad `Validation`/`Notes` sections so reviewers can follow the evidence.
     - If app-touching, run `launch-app` validation and capture/upload media via `github-pr-media` before handoff.
 6.  Re-check all acceptance criteria and close any gaps.
-7.  Before every `git push` attempt, run the required validation for your scope and confirm it passes; if it fails, address issues and rerun until green, then commit and push changes.
-8.  Attach PR URL to the issue (prefer attachment; use the workpad comment only if attachment is unavailable).
+7.  If no repository changes are required to complete the ticket, run the no-change Done flow:
+    - Confirm the ticket's acceptance criteria and required validation are satisfied by existing behavior, documentation, configuration, or an already-merged change.
+    - Confirm there are no intentional code, docs, config, generated, or metadata changes to publish for this ticket.
+    - If the workspace has unrelated dirty changes, do not revert them; record that they are unrelated and excluded from the ticket.
+    - Update the workpad with a concise `No-change completion` note that includes the evidence checked, validation commands/results, and why no PR is required.
+    - Move the issue directly to `Done`. Do not create a PR, do not move to `In Review`, and do not wait for merge handling.
+8.  Before every `git push` attempt, run the required validation for your scope and confirm it passes; if it fails, address issues and rerun until green, then commit and push changes.
+9.  Attach PR URL to the issue (prefer attachment; use the workpad comment only if attachment is unavailable).
     - Ensure the GitHub PR has label `symphony` (add it if missing).
-9.  Merge latest `origin/main` into branch, resolve conflicts, and rerun checks.
-10. Update the workpad comment with final checklist status and validation notes.
+10. Merge latest `origin/main` into branch, resolve conflicts, and rerun checks.
+11. Update the workpad comment with final checklist status and validation notes.
     - Mark completed plan/acceptance/validation checklist items as checked.
     - Add final handoff notes (commit + validation summary) in the same workpad comment.
     - Do not include PR URL in the workpad comment; keep PR linkage on the issue via attachment/link fields.
     - Add a short `### Confusions` section at the bottom when any part of task execution was unclear/confusing, with concise bullets.
     - Do not post any additional completion summary comment.
-11. Before moving to `In Review`, poll PR feedback and checks:
+12. Before moving to `In Review`, poll PR feedback and checks:
     - Read the PR `Manual QA Plan` comment (when present) and use it to sharpen UI/runtime test coverage for the current change.
     - Run the full PR feedback sweep protocol.
     - Confirm PR checks are passing (green) after the latest changes.
     - Confirm every required ticket-provided validation/test-plan item is explicitly marked complete in the workpad.
     - Repeat this check-address-verify loop until no outstanding comments remain and checks are fully passing.
     - Re-open and refresh the workpad before state transition so `Plan`, `Acceptance Criteria`, and `Validation` exactly match completed work.
-12. Only then move issue to `In Review`, and continue to Step 3 in the same turn when possible.
+13. Only then move issue to `In Review`, and continue to Step 3 in the same turn when possible.
     - Exception: if blocked by missing required non-GitHub tools/auth per the blocked-access escape hatch, move to `Human Review` with the blocker brief and explicit unblock actions.
-13. For `Todo` tickets that already had a PR attached at kickoff:
+14. For `Todo` tickets that already had a PR attached at kickoff:
     - Ensure all existing PR feedback was reviewed and resolved, including inline review comments (code changes or explicit, justified pushback response).
     - Ensure branch was pushed with any required updates.
     - Then move to `In Review`.
@@ -295,6 +303,7 @@ Use this only when completion is blocked by missing required tools or missing au
   link to the current issue, and `blockedBy` when the follow-up depends on the
   current issue.
 - Do not move to `In Review` unless the `Completion bar before In Review` is satisfied.
+- If no repository changes are required, use the no-change Done flow instead of the PR / `In Review` flow.
 - In `In Review` or `Human Review`, do not make code changes unless feedback sends the issue to `Rework`; run the automatic merge gate and land only when it passes.
 - If state is terminal (`Done`), do nothing and shut down.
 - Keep issue text concise, specific, and reviewer-oriented.
