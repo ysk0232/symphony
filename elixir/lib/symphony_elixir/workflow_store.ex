@@ -139,11 +139,24 @@ defmodule SymphonyElixir.WorkflowStore do
   end
 
   defp current_stamp(path) when is_binary(path) do
+    path
+    |> Workflow.dependency_file_paths()
+    |> Enum.reduce_while({:ok, []}, fn dependency_path, {:ok, stamps} ->
+      case file_stamp(dependency_path) do
+        {:ok, stamp} -> {:cont, {:ok, [{dependency_path, stamp} | stamps]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, stamps} -> {:ok, Enum.reverse(stamps)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp file_stamp(path) do
     with {:ok, stat} <- File.stat(path, time: :posix),
          {:ok, content} <- File.read(path) do
       {:ok, {stat.mtime, stat.size, :erlang.phash2(content)}}
-    else
-      {:error, reason} -> {:error, reason}
     end
   end
 

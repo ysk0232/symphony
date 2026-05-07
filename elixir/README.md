@@ -23,6 +23,10 @@ This directory contains the current Elixir/OTP implementation of Symphony, based
 During app-server sessions, Symphony also serves a client-side `linear_graphql` tool so that repo
 skills can make raw Linear GraphQL calls.
 
+When enabled in workflow config, Symphony can also serve a `hermes_kanban_task` tool. This creates
+Hermes Kanban sidecar tracking tasks while keeping Linear as the source of truth for issue state,
+workpad progress, PR links, and handoff.
+
 If a claimed issue moves to a terminal state (`Done`, `Closed`, `Cancelled`, or `Duplicate`),
 Symphony stops the active agent for that issue and cleans up matching workspaces.
 
@@ -77,6 +81,13 @@ Pass a custom workflow file path to `./bin/symphony` when starting the service:
 
 If no path is passed, Symphony defaults to `./WORKFLOW.md`.
 
+When a custom workflow path is passed, Symphony also uses this directory's `WORKFLOW.md` as a safe
+global defaults file if that file exists and is not the same workflow file. Only the top-level
+`hermes:` front matter is inherited from global defaults; `tracker`, `workspace`, `hooks`, `codex`,
+and the Markdown prompt body stay local to the selected workflow. The selected workflow's own
+`hermes:` values deep-merge over the global Hermes defaults. Non-CLI embedders can set
+`SYMPHONY_GLOBAL_WORKFLOW_DEFAULTS` to point at a different defaults file.
+
 Optional flags:
 
 - `--logs-root` tells Symphony to write logs under a different directory (default: `./log`)
@@ -102,6 +113,19 @@ agent:
   max_turns: 20
 codex:
   command: codex app-server
+hermes:
+  enabled: true
+  transport: auto
+  hermes_bin: /home/ysk/.local/bin/hermes
+  dashboard_url: http://127.0.0.1:9119/kanban
+  default_status: triage
+  allow_write_enabled_tasks: false
+  allow_ready_status: true
+  allow_worker_dispatch: true
+  allow_same_workspace_tasks: false
+  dispatch_assignee: symphony
+  dispatch_workspace: worktree
+  artifact_root: ~/.cache/symphony/hermes-artifacts
 ---
 
 You are working on a Linear issue {{ issue.identifier }}.
@@ -112,15 +136,27 @@ Title: {{ issue.title }} Body: {{ issue.description }}
 Notes:
 
 - If a value is missing, defaults are used.
-- Safer Codex defaults are used when policy fields are omitted:
+- Branch/PR-ready Codex defaults are used when policy fields are omitted:
   - `codex.approval_policy` defaults to `{"reject":{"sandbox_approval":true,"rules":true,"mcp_elicitations":true}}`
-  - `codex.thread_sandbox` defaults to `workspace-write`
-  - `codex.turn_sandbox_policy` defaults to a `workspaceWrite` policy rooted at the current issue workspace
+  - `codex.thread_sandbox` defaults to `danger-full-access`
+  - `codex.turn_sandbox_policy` defaults to `{"type":"dangerFullAccess"}`
 - Supported `codex.approval_policy` values depend on the targeted Codex app-server version. In the current local Codex schema, string values include `untrusted`, `on-failure`, `on-request`, and `never`, and object-form `reject` is also supported.
 - Supported `codex.thread_sandbox` values: `read-only`, `workspace-write`, `danger-full-access`.
 - When `codex.turn_sandbox_policy` is set explicitly, Symphony passes the map through to Codex
   unchanged. Compatibility then depends on the targeted Codex app-server version rather than local
   Symphony validation.
+- `hermes.enabled` advertises the optional `hermes_kanban_task` app-server tool. The tool creates
+  Hermes Kanban tracking tasks only; it does not make Hermes the source of truth for issue state or
+  PR workflow.
+- On Windows, `hermes.transport: auto` invokes `hermes.hermes_bin` through `wsl.exe`. On Linux/WSL,
+  `auto` runs `hermes.hermes_bin` directly.
+- `hermes_kanban_task` defaults to read-only triage tasks. `write-enabled` requests are rejected
+  unless `allow_write_enabled_tasks` is explicitly enabled, and same-workspace write access is still
+  rejected unless `allow_same_workspace_tasks` is also enabled.
+- Hermes worker dispatch is opt-in. Ready tasks require `allow_worker_dispatch: true`,
+  `allow_ready_status: true`, an assignee, and `mode: patch-artifact`. Patch-artifact tasks are
+  created with `dispatch_workspace` (usually `worktree`) so Hermes works outside the Symphony
+  workspace and returns a patch artifact for Symphony to review, import, PR, and land.
 - `agent.max_turns` caps how many back-to-back Codex turns Symphony will run in a single agent
   invocation when a turn completes normally but the issue is still in an active state. Default: `20`.
 - If the Markdown body is blank, Symphony uses a default prompt template that includes the issue

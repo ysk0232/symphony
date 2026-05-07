@@ -33,9 +33,22 @@ agent:
 codex:
   command: codex --config shell_environment_policy.inherit=all --config 'model="gpt-5.5"' --config model_reasoning_effort=xhigh app-server
   approval_policy: never
-  thread_sandbox: workspace-write
-  turn_sandbox_policy:
-    type: workspaceWrite
+# When this file is used as a global defaults source for custom workflows,
+# Symphony imports only this hermes block. Repo-specific tracker, hooks,
+# codex settings, workspace settings, and prompt body stay local.
+hermes:
+  enabled: true
+  transport: auto
+  hermes_bin: /home/ysk/.local/bin/hermes
+  dashboard_url: http://127.0.0.1:9119/kanban
+  default_status: triage
+  allow_write_enabled_tasks: false
+  allow_ready_status: true
+  allow_worker_dispatch: true
+  allow_same_workspace_tasks: false
+  dispatch_assignee: symphony
+  dispatch_workspace: worktree
+  artifact_root: ~/.cache/symphony/hermes-artifacts
 ---
 
 You are working on a Linear ticket `{{ issue.identifier }}`
@@ -74,6 +87,35 @@ Work only in the provided repository copy. Do not touch any other path.
 ## Prerequisite: Linear MCP or `linear_graphql` tool is available
 
 The agent should be able to talk to Linear, either via a configured Linear MCP server or injected `linear_graphql` tool. If none are present, stop and ask the user to configure Linear.
+
+## Hermes Kanban sidecar
+
+Hermes Kanban is available as a sidecar tracking/history surface when
+`{{ hermes.tool_name }}` is present. Linear remains the source of truth for
+issue state, the persistent workpad, PR links, review state, and final handoff.
+
+- Use Hermes by default only for durable tracking/history of out-of-scope
+  follow-ups, long-running operational observations, or auxiliary work that
+  should not expand the current Linear issue.
+- Before creating a Hermes task, update the Linear workpad or create the
+  required Linear follow-up issue according to this workflow. After creation,
+  record the Hermes board and task id in the same workpad.
+- Do not put secrets, API keys, tokens, credentials, private auth files, raw
+  session transcripts, or long private logs in a Hermes task body.
+- Create Hermes tasks as `read-only` and `triage` by default. Do not request
+  `write-enabled` or `ready` tasks unless the workflow config explicitly allows
+  them and the issue requires that escalation.
+- When the current issue explicitly asks for Hermes execution, use
+  `mode=patch-artifact`, `status=ready`, `assignee={{ hermes.dispatch_assignee
+  }}`, and the configured isolated workspace policy
+  `{{ hermes.dispatch_workspace }}`. Hermes must work in its own workspace or
+  worktree and return a patch path or branch name, changed paths, summary, and
+  verification evidence for Symphony to review.
+- Do not use Hermes to edit the same Symphony workspace/branch. Do not use
+  Hermes to create PRs, change Linear state, merge branches, or mark the
+  Symphony issue complete. Symphony remains the controller for importing any
+  Hermes output, creating the PR, validating checks, and landing.
+- Hermes dashboard: {{ hermes.dashboard_url }}
 
 ## Default posture
 

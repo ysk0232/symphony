@@ -34,12 +34,14 @@ defmodule SymphonyElixir.TestSupport do
         File.mkdir_p!(workflow_root)
         workflow_file = Path.join(workflow_root, "WORKFLOW.md")
         write_workflow_file!(workflow_file)
+        Workflow.set_global_defaults_file_path(nil)
         Workflow.set_workflow_file_path(workflow_file)
         if Process.whereis(SymphonyElixir.WorkflowStore), do: SymphonyElixir.WorkflowStore.force_reload()
         stop_default_http_server()
 
         on_exit(fn ->
           Application.delete_env(:symphony_elixir, :workflow_file_path)
+          Application.delete_env(:symphony_elixir, :global_workflow_defaults_file_path)
           Application.delete_env(:symphony_elixir, :server_port_override)
           Application.delete_env(:symphony_elixir, :memory_tracker_issues)
           Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
@@ -114,6 +116,18 @@ defmodule SymphonyElixir.TestSupport do
           codex_turn_timeout_ms: 3_600_000,
           codex_read_timeout_ms: 5_000,
           codex_stall_timeout_ms: 300_000,
+          hermes_enabled: nil,
+          hermes_transport: nil,
+          hermes_bin: nil,
+          hermes_dashboard_url: nil,
+          hermes_default_status: nil,
+          hermes_allow_write_enabled_tasks: nil,
+          hermes_allow_ready_status: nil,
+          hermes_allow_worker_dispatch: nil,
+          hermes_allow_same_workspace_tasks: nil,
+          hermes_dispatch_assignee: nil,
+          hermes_dispatch_workspace: nil,
+          hermes_artifact_root: nil,
           hook_after_create: nil,
           hook_before_run: nil,
           hook_after_run: nil,
@@ -151,6 +165,18 @@ defmodule SymphonyElixir.TestSupport do
     codex_turn_timeout_ms = Keyword.get(config, :codex_turn_timeout_ms)
     codex_read_timeout_ms = Keyword.get(config, :codex_read_timeout_ms)
     codex_stall_timeout_ms = Keyword.get(config, :codex_stall_timeout_ms)
+    hermes_enabled = Keyword.get(config, :hermes_enabled)
+    hermes_transport = Keyword.get(config, :hermes_transport)
+    hermes_bin = Keyword.get(config, :hermes_bin)
+    hermes_dashboard_url = Keyword.get(config, :hermes_dashboard_url)
+    hermes_default_status = Keyword.get(config, :hermes_default_status)
+    hermes_allow_write_enabled_tasks = Keyword.get(config, :hermes_allow_write_enabled_tasks)
+    hermes_allow_ready_status = Keyword.get(config, :hermes_allow_ready_status)
+    hermes_allow_worker_dispatch = Keyword.get(config, :hermes_allow_worker_dispatch)
+    hermes_allow_same_workspace_tasks = Keyword.get(config, :hermes_allow_same_workspace_tasks)
+    hermes_dispatch_assignee = Keyword.get(config, :hermes_dispatch_assignee)
+    hermes_dispatch_workspace = Keyword.get(config, :hermes_dispatch_workspace)
+    hermes_artifact_root = Keyword.get(config, :hermes_artifact_root)
     hook_after_create = Keyword.get(config, :hook_after_create)
     hook_before_run = Keyword.get(config, :hook_before_run)
     hook_after_run = Keyword.get(config, :hook_after_run)
@@ -192,6 +218,20 @@ defmodule SymphonyElixir.TestSupport do
         "  turn_timeout_ms: #{yaml_value(codex_turn_timeout_ms)}",
         "  read_timeout_ms: #{yaml_value(codex_read_timeout_ms)}",
         "  stall_timeout_ms: #{yaml_value(codex_stall_timeout_ms)}",
+        hermes_yaml(
+          hermes_enabled,
+          hermes_transport,
+          hermes_bin,
+          hermes_dashboard_url,
+          hermes_default_status,
+          hermes_allow_write_enabled_tasks,
+          hermes_allow_ready_status,
+          hermes_allow_worker_dispatch,
+          hermes_allow_same_workspace_tasks,
+          hermes_dispatch_assignee,
+          hermes_dispatch_workspace,
+          hermes_artifact_root
+        ),
         hooks_yaml(hook_after_create, hook_before_run, hook_after_run, hook_before_remove, hook_timeout_ms),
         observability_yaml(observability_enabled, observability_refresh_ms, observability_render_interval_ms),
         server_yaml(server_port, server_host),
@@ -204,7 +244,12 @@ defmodule SymphonyElixir.TestSupport do
   end
 
   defp yaml_value(value) when is_binary(value) do
-    "\"" <> String.replace(value, "\"", "\\\"") <> "\""
+    escaped =
+      value
+      |> String.replace("\\", "\\\\")
+      |> String.replace("\"", "\\\"")
+
+    "\"" <> escaped <> "\""
   end
 
   defp yaml_value(value) when is_integer(value), do: to_string(value)
@@ -250,6 +295,41 @@ defmodule SymphonyElixir.TestSupport do
       ssh_hosts not in [nil, []] && "  ssh_hosts: #{yaml_value(ssh_hosts)}",
       !is_nil(max_concurrent_agents_per_host) &&
         "  max_concurrent_agents_per_host: #{yaml_value(max_concurrent_agents_per_host)}"
+    ]
+    |> Enum.reject(&(&1 in [nil, false]))
+    |> Enum.join("\n")
+  end
+
+  defp hermes_yaml(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), do: nil
+
+  defp hermes_yaml(
+         enabled,
+         transport,
+         hermes_bin,
+         dashboard_url,
+         default_status,
+         allow_write,
+         allow_ready,
+         allow_worker_dispatch,
+         allow_same_workspace,
+         dispatch_assignee,
+         dispatch_workspace,
+         artifact_root
+       ) do
+    [
+      "hermes:",
+      !is_nil(enabled) && "  enabled: #{yaml_value(enabled)}",
+      !is_nil(transport) && "  transport: #{yaml_value(transport)}",
+      !is_nil(hermes_bin) && "  hermes_bin: #{yaml_value(hermes_bin)}",
+      !is_nil(dashboard_url) && "  dashboard_url: #{yaml_value(dashboard_url)}",
+      !is_nil(default_status) && "  default_status: #{yaml_value(default_status)}",
+      !is_nil(allow_write) && "  allow_write_enabled_tasks: #{yaml_value(allow_write)}",
+      !is_nil(allow_ready) && "  allow_ready_status: #{yaml_value(allow_ready)}",
+      !is_nil(allow_worker_dispatch) && "  allow_worker_dispatch: #{yaml_value(allow_worker_dispatch)}",
+      !is_nil(allow_same_workspace) && "  allow_same_workspace_tasks: #{yaml_value(allow_same_workspace)}",
+      !is_nil(dispatch_assignee) && "  dispatch_assignee: #{yaml_value(dispatch_assignee)}",
+      !is_nil(dispatch_workspace) && "  dispatch_workspace: #{yaml_value(dispatch_workspace)}",
+      !is_nil(artifact_root) && "  artifact_root: #{yaml_value(artifact_root)}"
     ]
     |> Enum.reject(&(&1 in [nil, false]))
     |> Enum.join("\n")

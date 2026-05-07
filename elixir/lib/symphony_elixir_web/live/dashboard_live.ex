@@ -110,7 +110,59 @@ defmodule SymphonyElixirWeb.DashboardLive do
           <div class="section-header">
             <div>
               <h2 class="section-title">Rate limits</h2>
-              <p class="section-copy">Latest upstream rate-limit snapshot, when available.</p>
+              <p class="section-copy">OpenAI remaining rate-limit snapshot from the latest Codex update.</p>
+            </div>
+          </div>
+
+          <div id="rate-limit-grid" class="rate-limit-grid" data-rate-limit-grid phx-update="ignore">
+            <article :for={entry <- rate_limit_summary(@payload.rate_limits)} class={["rate-limit-card", entry.status_class]}>
+              <p class="rate-limit-label"><%= entry.label %></p>
+              <p class="rate-limit-value numeric"><%= entry.value %></p>
+              <%= if entry.percent do %>
+                <div
+                  class="rate-limit-bar"
+                  role="meter"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow={entry.percent}
+                  aria-label={"#{entry.label} remaining"}
+                >
+                  <span class="rate-limit-bar-fill" style={"width: #{entry.percent}%"}></span>
+                </div>
+                <p class="rate-limit-percent numeric"><%= entry.percent %>% remaining</p>
+              <% end %>
+              <p class="rate-limit-detail"><%= entry.detail %></p>
+            </article>
+          </div>
+
+          <div
+            id="openai-auth-panel"
+            class="openai-auth-panel"
+            data-openai-auth-panel
+            phx-update="ignore"
+          >
+            <div class="openai-auth-fields">
+              <p class="openai-auth-note">
+                OPENAI_API_KEY はサーバーの .env または環境変数から読み込みます。
+              </p>
+            </div>
+            <div class="openai-auth-actions">
+              <button
+                type="button"
+                data-openai-fetch-rate-limits
+                onclick="window.SymphonyOpenAI&&window.SymphonyOpenAI.fetchRateLimitsFromButton(this)"
+              >
+                取得
+              </button>
+              <button
+                type="button"
+                class="secondary"
+                data-openai-clear-auth
+                onclick="window.SymphonyOpenAI&&window.SymphonyOpenAI.clearAuthFromButton(this)"
+              >
+                表示クリア
+              </button>
+              <span class="openai-auth-status" data-openai-auth-status>未取得</span>
             </div>
           </div>
 
@@ -132,6 +184,7 @@ defmodule SymphonyElixirWeb.DashboardLive do
               <table class="data-table data-table-running">
                 <colgroup>
                   <col style="width: 12rem;" />
+                  <col style="width: 18rem;" />
                   <col style="width: 8rem;" />
                   <col style="width: 7.5rem;" />
                   <col style="width: 8.5rem;" />
@@ -141,6 +194,7 @@ defmodule SymphonyElixirWeb.DashboardLive do
                 <thead>
                   <tr>
                     <th>Issue</th>
+                    <th>Title</th>
                     <th>State</th>
                     <th>Session</th>
                     <th>Runtime / turns</th>
@@ -155,6 +209,11 @@ defmodule SymphonyElixirWeb.DashboardLive do
                         <span class="issue-id"><%= entry.issue_identifier %></span>
                         <a class="issue-link" href={"/api/v1/#{entry.issue_identifier}"}>JSON details</a>
                       </div>
+                    </td>
+                    <td>
+                      <span class="issue-title" title={entry.issue_title || "n/a"}>
+                        <%= entry.issue_title || "n/a" %>
+                      </span>
                     </td>
                     <td>
                       <span class={state_badge_class(entry.state)}>
@@ -272,7 +331,8 @@ defmodule SymphonyElixirWeb.DashboardLive do
       end)
   end
 
-  defp format_runtime_and_turns(started_at, turn_count, now) when is_integer(turn_count) and turn_count > 0 do
+  defp format_runtime_and_turns(started_at, turn_count, now)
+       when is_integer(turn_count) and turn_count > 0 do
     "#{format_runtime_seconds(runtime_seconds_from_started_at(started_at, now))} / #{turn_count}"
   end
 
@@ -290,7 +350,8 @@ defmodule SymphonyElixirWeb.DashboardLive do
     DateTime.diff(now, started_at, :second)
   end
 
-  defp runtime_seconds_from_started_at(started_at, %DateTime{} = now) when is_binary(started_at) do
+  defp runtime_seconds_from_started_at(started_at, %DateTime{} = now)
+       when is_binary(started_at) do
     case DateTime.from_iso8601(started_at) do
       {:ok, parsed, _offset} -> runtime_seconds_from_started_at(parsed, now)
       _ -> 0
@@ -309,15 +370,194 @@ defmodule SymphonyElixirWeb.DashboardLive do
 
   defp format_int(_value), do: "n/a"
 
+  defp rate_limit_summary(nil) do
+    [
+      %{
+        label: "OpenAI remaining",
+        value: "unavailable",
+        percent: nil,
+        detail: "No Codex rate-limit update has been received yet.",
+        status_class: "rate-limit-card-muted"
+      }
+    ]
+  end
+
+  defp rate_limit_summary(rate_limits) when is_map(rate_limits) do
+    [
+      %{
+        label: "OpenAI limit",
+        value: map_value(rate_limits, ["limit_id", :limit_id, "limit_name", :limit_name]) || "current",
+        detail: "Latest upstream bucket reported by Codex.",
+        percent: nil,
+        status_class: nil
+      },
+      rate_limit_bucket_summary(
+        "Requests remaining",
+        map_value(rate_limits, ["requests", :requests])
+      ),
+      rate_limit_bucket_summary(
+        "Tokens remaining",
+        map_value(rate_limits, ["tokens", :tokens])
+      ),
+      rate_limit_bucket_summary(
+        "Primary remaining",
+        map_value(rate_limits, ["primary", :primary])
+      ),
+      rate_limit_bucket_summary(
+        "Secondary remaining",
+        map_value(rate_limits, ["secondary", :secondary])
+      ),
+      rate_limit_credits_summary(map_value(rate_limits, ["credits", :credits]))
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp rate_limit_summary(_rate_limits), do: rate_limit_summary(nil)
+
+  defp rate_limit_bucket_summary(_label, nil), do: nil
+
+  defp rate_limit_bucket_summary(label, bucket) when is_map(bucket) do
+    remaining = map_value(bucket, ["remaining", :remaining])
+    limit = map_value(bucket, ["limit", :limit])
+
+    reset =
+      map_value(bucket, [
+        "reset_in_seconds",
+        :reset_in_seconds,
+        "resetInSeconds",
+        :resetInSeconds,
+        "reset_at",
+        :reset_at,
+        "resetAt",
+        :resetAt
+      ])
+
+    %{
+      label: label,
+      value: format_rate_limit_remaining(remaining, limit),
+      percent: rate_limit_percent(remaining, limit),
+      detail: format_rate_limit_reset(reset),
+      status_class: rate_limit_status_class(remaining)
+    }
+  end
+
+  defp rate_limit_bucket_summary(label, bucket) do
+    %{
+      label: label,
+      value: to_string(bucket),
+      percent: nil,
+      detail: "Raw rate-limit bucket.",
+      status_class: nil
+    }
+  end
+
+  defp rate_limit_credits_summary(nil), do: nil
+
+  defp rate_limit_credits_summary(credits) when is_map(credits) do
+    unlimited = map_value(credits, ["unlimited", :unlimited]) == true
+    balance = map_value(credits, ["balance", :balance, "remaining", :remaining])
+
+    %{
+      label: "Credits",
+      value: format_credits(unlimited, balance),
+      percent: nil,
+      detail: "Credit availability reported by Codex.",
+      status_class: nil
+    }
+  end
+
+  defp rate_limit_credits_summary(credits) do
+    %{
+      label: "Credits",
+      value: to_string(credits),
+      percent: nil,
+      detail: "Raw credit bucket.",
+      status_class: nil
+    }
+  end
+
+  defp format_rate_limit_remaining(remaining, limit) do
+    cond do
+      integer_like?(remaining) and integer_like?(limit) ->
+        "#{format_number(remaining)} / #{format_number(limit)}"
+
+      integer_like?(remaining) ->
+        format_number(remaining)
+
+      is_binary(remaining) ->
+        remaining
+
+      integer_like?(limit) ->
+        "limit #{format_number(limit)}"
+
+      true ->
+        "n/a"
+    end
+  end
+
+  defp format_rate_limit_reset(nil), do: "Reset time unavailable."
+
+  defp format_rate_limit_reset(reset) when is_integer(reset),
+    do: "Resets in #{format_number(reset)}s."
+
+  defp format_rate_limit_reset(reset) when is_binary(reset), do: "Resets at #{reset}."
+  defp format_rate_limit_reset(reset), do: "Reset #{to_string(reset)}."
+
+  defp rate_limit_status_class(remaining) do
+    cond do
+      integer_like?(remaining) and to_integer(remaining) <= 0 -> "rate-limit-card-danger"
+      integer_like?(remaining) and to_integer(remaining) <= 5 -> "rate-limit-card-warning"
+      true -> nil
+    end
+  end
+
+  defp rate_limit_percent(remaining, limit) do
+    if integer_like?(remaining) and integer_like?(limit) and to_integer(limit) > 0 do
+      remaining
+      |> to_integer()
+      |> then(&Float.round(&1 * 100 / to_integer(limit), 1))
+      |> min(100.0)
+      |> max(0.0)
+    end
+  end
+
+  defp format_credits(true, _balance), do: "unlimited"
+  defp format_credits(_unlimited, balance) when is_number(balance), do: to_string(balance)
+  defp format_credits(_unlimited, balance) when is_binary(balance), do: balance
+  defp format_credits(_unlimited, _balance), do: "n/a"
+
+  defp map_value(map, keys) when is_map(map) and is_list(keys) do
+    Enum.find_value(keys, fn key -> Map.get(map, key) end)
+  end
+
+  defp integer_like?(value) when is_integer(value), do: true
+  defp integer_like?(value) when is_binary(value), do: Regex.match?(~r/^\d+$/, value)
+  defp integer_like?(_value), do: false
+
+  defp to_integer(value) when is_integer(value), do: value
+  defp to_integer(value) when is_binary(value), do: String.to_integer(value)
+
+  defp format_number(value) when is_integer(value), do: format_int(value)
+
+  defp format_number(value) when is_binary(value),
+    do: value |> String.to_integer() |> format_int()
+
   defp state_badge_class(state) do
     base = "state-badge"
     normalized = state |> to_string() |> String.downcase()
 
     cond do
-      String.contains?(normalized, ["progress", "running", "active"]) -> "#{base} state-badge-active"
-      String.contains?(normalized, ["blocked", "error", "failed"]) -> "#{base} state-badge-danger"
-      String.contains?(normalized, ["todo", "queued", "pending", "retry"]) -> "#{base} state-badge-warning"
-      true -> base
+      String.contains?(normalized, ["progress", "running", "active"]) ->
+        "#{base} state-badge-active"
+
+      String.contains?(normalized, ["blocked", "error", "failed"]) ->
+        "#{base} state-badge-danger"
+
+      String.contains?(normalized, ["todo", "queued", "pending", "retry"]) ->
+        "#{base} state-badge-warning"
+
+      true ->
+        base
     end
   end
 

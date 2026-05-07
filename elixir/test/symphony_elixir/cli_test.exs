@@ -59,14 +59,19 @@ defmodule SymphonyElixir.CLITest do
     parent = self()
     workflow_path = "tmp/custom/WORKFLOW.md"
     expanded_path = Path.expand(workflow_path)
+    default_workflow_path = SymphonyElixir.Workflow.default_global_defaults_file_path()
 
     deps = %{
       file_regular?: fn path ->
         send(parent, {:workflow_checked, path})
-        path == expanded_path
+        path in [expanded_path, default_workflow_path]
       end,
       set_workflow_file_path: fn path ->
         send(parent, {:workflow_set, path})
+        :ok
+      end,
+      set_global_workflow_defaults_file_path: fn path ->
+        send(parent, {:global_defaults_set, path})
         :ok
       end,
       set_logs_root: fn _path -> :ok end,
@@ -77,6 +82,7 @@ defmodule SymphonyElixir.CLITest do
     assert :ok = CLI.evaluate([@ack_flag, workflow_path], deps)
     assert_received {:workflow_checked, ^expanded_path}
     assert_received {:workflow_set, ^expanded_path}
+    assert_received {:global_defaults_set, ^default_workflow_path}
   end
 
   test "accepts --logs-root and passes an expanded root to runtime deps" do

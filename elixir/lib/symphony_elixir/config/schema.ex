@@ -5,9 +5,9 @@ defmodule SymphonyElixir.Config.Schema do
 
   import Ecto.Changeset
 
-  alias SymphonyElixir.PathSafety
-
   @primary_key false
+
+  @default_turn_sandbox_policy %{"type" => "dangerFullAccess"}
 
   @type t :: %__MODULE__{}
 
@@ -169,7 +169,7 @@ defmodule SymphonyElixir.Config.Schema do
         }
       )
 
-      field(:thread_sandbox, :string, default: "workspace-write")
+      field(:thread_sandbox, :string, default: "danger-full-access")
       field(:turn_sandbox_policy, :map)
       field(:turn_timeout_ms, :integer, default: 3_600_000)
       field(:read_timeout_ms, :integer, default: 5_000)
@@ -196,6 +196,91 @@ defmodule SymphonyElixir.Config.Schema do
       |> validate_number(:turn_timeout_ms, greater_than: 0)
       |> validate_number(:read_timeout_ms, greater_than: 0)
       |> validate_number(:stall_timeout_ms, greater_than_or_equal_to: 0)
+    end
+  end
+
+  defmodule Hermes do
+    @moduledoc false
+    use Ecto.Schema
+    import Ecto.Changeset
+
+    @primary_key false
+    embedded_schema do
+      field(:enabled, :boolean, default: false)
+      field(:transport, :string, default: "auto")
+      field(:hermes_bin, :string, default: "/home/ysk/.local/bin/hermes")
+      field(:dashboard_url, :string, default: "http://127.0.0.1:9119/kanban")
+      field(:default_status, :string, default: "triage")
+      field(:allow_write_enabled_tasks, :boolean, default: false)
+      field(:allow_ready_status, :boolean, default: false)
+      field(:allow_worker_dispatch, :boolean, default: false)
+      field(:allow_same_workspace_tasks, :boolean, default: false)
+      field(:dispatch_assignee, :string)
+      field(:dispatch_workspace, :string, default: "worktree")
+      field(:artifact_root, :string, default: "~/.cache/symphony/hermes-artifacts")
+    end
+
+    @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
+    def changeset(schema, attrs) do
+      schema
+      |> cast(
+        attrs,
+        [
+          :enabled,
+          :transport,
+          :hermes_bin,
+          :dashboard_url,
+          :default_status,
+          :allow_write_enabled_tasks,
+          :allow_ready_status,
+          :allow_worker_dispatch,
+          :allow_same_workspace_tasks,
+          :dispatch_assignee,
+          :dispatch_workspace,
+          :artifact_root
+        ],
+        empty_values: []
+      )
+      |> validate_required([:transport, :hermes_bin, :dashboard_url, :default_status, :dispatch_workspace, :artifact_root])
+      |> validate_length(:hermes_bin, min: 1)
+      |> validate_length(:dashboard_url, min: 1)
+      |> validate_length(:dispatch_workspace, min: 1)
+      |> validate_length(:artifact_root, min: 1)
+      |> validate_inclusion(:transport, ["auto", "wsl", "direct"])
+      |> validate_inclusion(:default_status, ["triage", "ready"])
+      |> validate_dispatch_workspace()
+      |> validate_ready_default()
+    end
+
+    defp validate_ready_default(changeset) do
+      cond do
+        get_field(changeset, :default_status) != "ready" ->
+          changeset
+
+        get_field(changeset, :allow_ready_status) != true ->
+          add_error(changeset, :default_status, "ready requires allow_ready_status to be true")
+
+        get_field(changeset, :allow_worker_dispatch) != true ->
+          add_error(changeset, :default_status, "ready requires allow_worker_dispatch to be true")
+
+        true ->
+          changeset
+      end
+    end
+
+    defp validate_dispatch_workspace(changeset) do
+      validate_change(changeset, :dispatch_workspace, fn :dispatch_workspace, value ->
+        cond do
+          value in ["scratch", "worktree"] ->
+            []
+
+          is_binary(value) and String.starts_with?(value, "dir:") and String.trim_leading(value, "dir:") != "" ->
+            []
+
+          true ->
+            [dispatch_workspace: "must be scratch, worktree, or dir:<path>"]
+        end
+      end)
     end
   end
 
@@ -268,6 +353,7 @@ defmodule SymphonyElixir.Config.Schema do
     embeds_one(:worker, Worker, on_replace: :update, defaults_to_struct: true)
     embeds_one(:agent, Agent, on_replace: :update, defaults_to_struct: true)
     embeds_one(:codex, Codex, on_replace: :update, defaults_to_struct: true)
+    embeds_one(:hermes, Hermes, on_replace: :update, defaults_to_struct: true)
     embeds_one(:hooks, Hooks, on_replace: :update, defaults_to_struct: true)
     embeds_one(:observability, Observability, on_replace: :update, defaults_to_struct: true)
     embeds_one(:server, Server, on_replace: :update, defaults_to_struct: true)
@@ -290,30 +376,24 @@ defmodule SymphonyElixir.Config.Schema do
   end
 
   @spec resolve_turn_sandbox_policy(%__MODULE__{}, Path.t() | nil) :: map()
-  def resolve_turn_sandbox_policy(settings, workspace \\ nil) do
+  def resolve_turn_sandbox_policy(settings, _workspace \\ nil) do
     case settings.codex.turn_sandbox_policy do
       %{} = policy ->
         policy
 
       _ ->
-        workspace
-        |> default_workspace_root(settings.workspace.root)
-        |> expand_local_workspace_root()
-        |> default_turn_sandbox_policy()
+        default_turn_sandbox_policy()
     end
   end
 
-  @spec resolve_runtime_turn_sandbox_policy(%__MODULE__{}, Path.t() | nil, keyword()) ::
-          {:ok, map()} | {:error, term()}
-  def resolve_runtime_turn_sandbox_policy(settings, workspace \\ nil, opts \\ []) do
+  @spec resolve_runtime_turn_sandbox_policy(%__MODULE__{}, Path.t() | nil, keyword()) :: {:ok, map()}
+  def resolve_runtime_turn_sandbox_policy(settings, _workspace \\ nil, _opts \\ []) do
     case settings.codex.turn_sandbox_policy do
       %{} = policy ->
         {:ok, policy}
 
       _ ->
-        workspace
-        |> default_workspace_root(settings.workspace.root)
-        |> default_runtime_turn_sandbox_policy(opts)
+        {:ok, default_turn_sandbox_policy()}
     end
   end
 
@@ -360,6 +440,7 @@ defmodule SymphonyElixir.Config.Schema do
     |> cast_embed(:worker, with: &Worker.changeset/2)
     |> cast_embed(:agent, with: &Agent.changeset/2)
     |> cast_embed(:codex, with: &Codex.changeset/2)
+    |> cast_embed(:hermes, with: &Hermes.changeset/2)
     |> cast_embed(:hooks, with: &Hooks.changeset/2)
     |> cast_embed(:observability, with: &Observability.changeset/2)
     |> cast_embed(:server, with: &Server.changeset/2)
@@ -479,47 +560,7 @@ defmodule SymphonyElixir.Config.Schema do
 
   defp normalize_secret_value(_value), do: nil
 
-  defp default_turn_sandbox_policy(workspace) do
-    %{
-      "type" => "workspaceWrite",
-      "writableRoots" => [workspace],
-      "readOnlyAccess" => %{"type" => "fullAccess"},
-      "networkAccess" => false,
-      "excludeTmpdirEnvVar" => false,
-      "excludeSlashTmp" => false
-    }
-  end
-
-  defp default_runtime_turn_sandbox_policy(workspace_root, opts) when is_binary(workspace_root) do
-    if Keyword.get(opts, :remote, false) do
-      {:ok, default_turn_sandbox_policy(workspace_root)}
-    else
-      with expanded_workspace_root <- expand_local_workspace_root(workspace_root),
-           {:ok, canonical_workspace_root} <- PathSafety.canonicalize(expanded_workspace_root) do
-        {:ok, default_turn_sandbox_policy(canonical_workspace_root)}
-      end
-    end
-  end
-
-  defp default_runtime_turn_sandbox_policy(workspace_root, _opts) do
-    {:error, {:unsafe_turn_sandbox_policy, {:invalid_workspace_root, workspace_root}}}
-  end
-
-  defp default_workspace_root(workspace, _fallback) when is_binary(workspace) and workspace != "",
-    do: workspace
-
-  defp default_workspace_root(nil, fallback), do: fallback
-  defp default_workspace_root("", fallback), do: fallback
-  defp default_workspace_root(workspace, _fallback), do: workspace
-
-  defp expand_local_workspace_root(workspace_root)
-       when is_binary(workspace_root) and workspace_root != "" do
-    Path.expand(workspace_root)
-  end
-
-  defp expand_local_workspace_root(_workspace_root) do
-    Path.expand(Path.join(System.tmp_dir!(), "symphony_workspaces"))
-  end
+  defp default_turn_sandbox_policy, do: @default_turn_sandbox_policy
 
   defp format_errors(changeset) do
     changeset

@@ -754,23 +754,38 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              }
            }
 
-    assert config.codex.thread_sandbox == "workspace-write"
-
-    assert {:ok, canonical_default_workspace_root} =
-             SymphonyElixir.PathSafety.canonicalize(Path.join(System.tmp_dir!(), "symphony_workspaces"))
-
-    assert Config.codex_turn_sandbox_policy() == %{
-             "type" => "workspaceWrite",
-             "writableRoots" => [canonical_default_workspace_root],
-             "readOnlyAccess" => %{"type" => "fullAccess"},
-             "networkAccess" => false,
-             "excludeTmpdirEnvVar" => false,
-             "excludeSlashTmp" => false
-           }
+    assert config.codex.thread_sandbox == "danger-full-access"
+    assert Config.codex_turn_sandbox_policy() == %{"type" => "dangerFullAccess"}
 
     assert config.codex.turn_timeout_ms == 3_600_000
     assert config.codex.read_timeout_ms == 5_000
     assert config.codex.stall_timeout_ms == 300_000
+    assert config.hermes.enabled == false
+    assert config.hermes.transport == "auto"
+    assert config.hermes.hermes_bin == "/home/ysk/.local/bin/hermes"
+    assert config.hermes.dashboard_url == "http://127.0.0.1:9119/kanban"
+    assert config.hermes.default_status == "triage"
+    assert config.hermes.allow_write_enabled_tasks == false
+    assert config.hermes.allow_ready_status == false
+    assert config.hermes.allow_worker_dispatch == false
+    assert config.hermes.allow_same_workspace_tasks == false
+    assert config.hermes.dispatch_assignee == nil
+    assert config.hermes.dispatch_workspace == "worktree"
+    assert config.hermes.artifact_root == "~/.cache/symphony/hermes-artifacts"
+
+    assert Config.hermes_prompt_context() == %{
+             "enabled" => false,
+             "tool_name" => nil,
+             "dashboard_url" => "http://127.0.0.1:9119/kanban",
+             "default_status" => "triage",
+             "allow_write_enabled_tasks" => false,
+             "allow_ready_status" => false,
+             "allow_worker_dispatch" => false,
+             "allow_same_workspace_tasks" => false,
+             "dispatch_assignee" => nil,
+             "dispatch_workspace" => "worktree",
+             "artifact_root" => "~/.cache/symphony/hermes-artifacts"
+           }
 
     write_workflow_file!(Workflow.workflow_file_path(),
       codex_command: "codex --config 'model=\"gpt-5.5\"' app-server"
@@ -863,6 +878,23 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
     assert message =~ "codex.turn_sandbox_policy"
 
+    write_workflow_file!(Workflow.workflow_file_path(), hermes_transport: "bad")
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "hermes.transport"
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      hermes_default_status: "ready",
+      hermes_allow_ready_status: true,
+      hermes_allow_worker_dispatch: false
+    )
+
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "hermes.default_status"
+
+    write_workflow_file!(Workflow.workflow_file_path(), hermes_dispatch_workspace: "bad")
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "hermes.dispatch_workspace"
+
     write_workflow_file!(Workflow.workflow_file_path(),
       codex_approval_policy: "future-policy",
       codex_thread_sandbox: "future-sandbox",
@@ -885,6 +917,41 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
 
     write_workflow_file!(Workflow.workflow_file_path(), codex_command: "codex app-server")
     assert Config.settings!().codex.command == "codex app-server"
+  end
+
+  test "config reads explicit Hermes Kanban workflow settings" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      hermes_enabled: true,
+      hermes_transport: "wsl",
+      hermes_bin: "/custom/hermes",
+      hermes_dashboard_url: "http://127.0.0.1:9999/kanban",
+      hermes_default_status: "ready",
+      hermes_allow_write_enabled_tasks: true,
+      hermes_allow_ready_status: true,
+      hermes_allow_worker_dispatch: true,
+      hermes_allow_same_workspace_tasks: true,
+      hermes_dispatch_assignee: "symphony",
+      hermes_dispatch_workspace: "dir:/tmp/hermes-work",
+      hermes_artifact_root: "/tmp/symphony-hermes-artifacts"
+    )
+
+    settings = Config.hermes_settings()
+
+    assert settings.enabled == true
+    assert settings.transport == "wsl"
+    assert settings.hermes_bin == "/custom/hermes"
+    assert settings.dashboard_url == "http://127.0.0.1:9999/kanban"
+    assert settings.default_status == "ready"
+    assert settings.allow_write_enabled_tasks == true
+    assert settings.allow_ready_status == true
+    assert settings.allow_worker_dispatch == true
+    assert settings.allow_same_workspace_tasks == true
+    assert settings.dispatch_assignee == "symphony"
+    assert settings.dispatch_workspace == "dir:/tmp/hermes-work"
+    assert settings.artifact_root == "/tmp/symphony-hermes-artifacts"
+
+    assert Config.hermes_prompt_context()["tool_name"] == "hermes_kanban_task"
+    assert Config.hermes_prompt_context()["allow_worker_dispatch"] == true
   end
 
   test "config resolves $VAR references for env-backed secret and path values" do
@@ -1050,7 +1117,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     assert settings.workspace.root == Path.join(System.tmp_dir!(), "symphony_workspaces")
   end
 
-  test "schema resolves sandbox policies from explicit and default workspaces" do
+  test "schema resolves explicit sandbox policies and global defaults" do
     explicit_policy = %{"type" => "workspaceWrite", "writableRoots" => ["/tmp/explicit"]}
 
     assert Schema.resolve_turn_sandbox_policy(%Schema{
@@ -1061,14 +1128,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     assert Schema.resolve_turn_sandbox_policy(%Schema{
              codex: %Codex{turn_sandbox_policy: nil},
              workspace: %Schema.Workspace{root: ""}
-           }) == %{
-             "type" => "workspaceWrite",
-             "writableRoots" => [Path.expand(Path.join(System.tmp_dir!(), "symphony_workspaces"))],
-             "readOnlyAccess" => %{"type" => "fullAccess"},
-             "networkAccess" => false,
-             "excludeTmpdirEnvVar" => false,
-             "excludeSlashTmp" => false
-           }
+           }) == %{"type" => "dangerFullAccess"}
 
     assert Schema.resolve_turn_sandbox_policy(
              %Schema{
@@ -1076,17 +1136,10 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
                workspace: %Schema.Workspace{root: "/tmp/ignored"}
              },
              "/tmp/workspace"
-           ) == %{
-             "type" => "workspaceWrite",
-             "writableRoots" => [Path.expand("/tmp/workspace")],
-             "readOnlyAccess" => %{"type" => "fullAccess"},
-             "networkAccess" => false,
-             "excludeTmpdirEnvVar" => false,
-             "excludeSlashTmp" => false
-           }
+           ) == %{"type" => "dangerFullAccess"}
   end
 
-  test "schema keeps workspace roots raw while sandbox helpers expand only for local use" do
+  test "schema keeps workspace roots raw while default sandbox policy is global" do
     assert {:ok, settings} =
              Schema.parse(%{
                workspace: %{root: "~/.symphony-workspaces"},
@@ -1095,26 +1148,12 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
 
     assert settings.workspace.root == "~/.symphony-workspaces"
 
-    assert Schema.resolve_turn_sandbox_policy(settings) == %{
-             "type" => "workspaceWrite",
-             "writableRoots" => [Path.expand("~/.symphony-workspaces")],
-             "readOnlyAccess" => %{"type" => "fullAccess"},
-             "networkAccess" => false,
-             "excludeTmpdirEnvVar" => false,
-             "excludeSlashTmp" => false
-           }
+    assert Schema.resolve_turn_sandbox_policy(settings) == %{"type" => "dangerFullAccess"}
 
     assert {:ok, remote_policy} =
              Schema.resolve_runtime_turn_sandbox_policy(settings, nil, remote: true)
 
-    assert remote_policy == %{
-             "type" => "workspaceWrite",
-             "writableRoots" => ["~/.symphony-workspaces"],
-             "readOnlyAccess" => %{"type" => "fullAccess"},
-             "networkAccess" => false,
-             "excludeTmpdirEnvVar" => false,
-             "excludeSlashTmp" => false
-           }
+    assert remote_policy == %{"type" => "dangerFullAccess"}
   end
 
   test "runtime sandbox policy resolution passes explicit policies through unchanged" do
@@ -1191,12 +1230,8 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
 
       settings = Config.settings!()
 
-      assert {:ok, canonical_workspace_root} =
-               SymphonyElixir.PathSafety.canonicalize(workspace_root)
-
       assert {:ok, default_policy} = Schema.resolve_runtime_turn_sandbox_policy(settings)
-      assert default_policy["type"] == "workspaceWrite"
-      assert default_policy["writableRoots"] == [canonical_workspace_root]
+      assert default_policy == %{"type" => "dangerFullAccess"}
 
       assert {:ok, blank_workspace_policy} =
                Schema.resolve_runtime_turn_sandbox_policy(settings, "")
@@ -1219,8 +1254,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
       assert {:ok, %{"type" => "futureSandbox", "nested" => %{"flag" => true}}} =
                Schema.resolve_runtime_turn_sandbox_policy(future_settings, 123)
 
-      assert {:error, {:unsafe_turn_sandbox_policy, {:invalid_workspace_root, 123}}} =
-               Schema.resolve_runtime_turn_sandbox_policy(settings, 123)
+      assert {:ok, ^default_policy} = Schema.resolve_runtime_turn_sandbox_policy(settings, 123)
     after
       File.rm_rf(test_root)
     end

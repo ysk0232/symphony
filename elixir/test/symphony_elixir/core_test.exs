@@ -115,6 +115,20 @@ defmodule SymphonyElixir.CoreTest do
     assert String.trim(prompt) != ""
     assert is_binary(Config.workflow_prompt())
     assert Config.workflow_prompt() == prompt
+
+    rendered_prompt =
+      PromptBuilder.build_prompt(%Issue{
+        identifier: "SYM-TEST",
+        title: "Render current workflow",
+        description: "Verify prompt variables",
+        state: "Todo",
+        url: "https://example.org/issues/SYM-TEST",
+        labels: []
+      })
+
+    assert rendered_prompt =~ "mode=patch-artifact"
+    assert rendered_prompt =~ "assignee=symphony"
+    assert rendered_prompt =~ "Hermes dashboard: http://127.0.0.1:9119/kanban"
   end
 
   test "linear api token resolves from LINEAR_API_KEY env var" do
@@ -173,6 +187,72 @@ defmodule SymphonyElixir.CoreTest do
     Workflow.set_workflow_file_path(app_workflow_path)
 
     assert Workflow.workflow_file_path() == app_workflow_path
+  end
+
+  test "workflow load safely applies Hermes defaults from a global workflow file" do
+    workflow_root = Path.dirname(Workflow.workflow_file_path())
+    global_workflow_path = Path.join(workflow_root, "GLOBAL_WORKFLOW.md")
+    local_workflow_path = Path.join(workflow_root, "LOCAL_WORKFLOW.md")
+
+    write_workflow_file!(global_workflow_path,
+      tracker_project_slug: "global-project",
+      hook_after_create: "echo global bootstrap",
+      hermes_enabled: true,
+      hermes_dashboard_url: "http://global.example/kanban",
+      hermes_allow_ready_status: true,
+      hermes_allow_worker_dispatch: true,
+      hermes_dispatch_assignee: "symphony",
+      prompt: "Global prompt"
+    )
+
+    write_workflow_file!(local_workflow_path,
+      tracker_project_slug: "local-project",
+      hermes_dashboard_url: "http://local.example/kanban",
+      prompt: "Local prompt"
+    )
+
+    Workflow.set_global_defaults_file_path(global_workflow_path)
+    Workflow.set_workflow_file_path(local_workflow_path)
+
+    assert {:ok, %{config: config, prompt: "Local prompt"}} = Workflow.load(local_workflow_path)
+    assert get_in(config, ["tracker", "project_slug"]) == "local-project"
+    assert get_in(config, ["hooks", "after_create"]) == nil
+
+    assert get_in(config, ["hermes", "enabled"]) == true
+    assert get_in(config, ["hermes", "dashboard_url"]) == "http://local.example/kanban"
+    assert get_in(config, ["hermes", "allow_worker_dispatch"]) == true
+    assert get_in(config, ["hermes", "dispatch_assignee"]) == "symphony"
+
+    assert Config.hermes_settings().enabled == true
+    assert Config.hermes_settings().dashboard_url == "http://local.example/kanban"
+  end
+
+  test "local Hermes config overrides global Hermes defaults" do
+    workflow_root = Path.dirname(Workflow.workflow_file_path())
+    global_workflow_path = Path.join(workflow_root, "GLOBAL_OVERRIDE_WORKFLOW.md")
+    local_workflow_path = Path.join(workflow_root, "LOCAL_OVERRIDE_WORKFLOW.md")
+
+    write_workflow_file!(global_workflow_path,
+      hermes_enabled: true,
+      hermes_allow_ready_status: true,
+      hermes_allow_worker_dispatch: true,
+      hermes_dispatch_assignee: "global-assignee"
+    )
+
+    write_workflow_file!(local_workflow_path,
+      hermes_enabled: false,
+      hermes_allow_worker_dispatch: false,
+      hermes_dispatch_assignee: "local-assignee"
+    )
+
+    Workflow.set_global_defaults_file_path(global_workflow_path)
+    Workflow.set_workflow_file_path(local_workflow_path)
+
+    hermes = Config.hermes_settings()
+    assert hermes.enabled == false
+    assert hermes.allow_worker_dispatch == false
+    assert hermes.allow_ready_status == true
+    assert hermes.dispatch_assignee == "local-assignee"
   end
 
   test "workflow load accepts prompt-only files without front matter" do
@@ -788,6 +868,32 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "attempt=3"
   end
 
+  test "prompt builder renders Hermes workflow context" do
+    workflow_prompt =
+      "Hermes enabled={{ hermes.enabled }} tool={{ hermes.tool_name }} url={{ hermes.dashboard_url }}"
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      prompt: workflow_prompt,
+      hermes_enabled: true,
+      hermes_dashboard_url: "http://127.0.0.1:9119/kanban"
+    )
+
+    issue = %Issue{
+      identifier: "S-2",
+      title: "Track sidecar work",
+      description: "Render Hermes prompt context",
+      state: "Todo",
+      url: "https://example.org/issues/S-2",
+      labels: []
+    }
+
+    prompt = PromptBuilder.build_prompt(issue)
+
+    assert prompt =~ "Hermes enabled=true"
+    assert prompt =~ "tool=hermes_kanban_task"
+    assert prompt =~ "url=http://127.0.0.1:9119/kanban"
+  end
+
   test "prompt builder renders issue datetime fields without crashing" do
     workflow_prompt = "Ticket {{ issue.identifier }} created={{ issue.created_at }} updated={{ issue.updated_at }}"
 
@@ -970,6 +1076,9 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "This is an unattended orchestration session."
     assert prompt =~ "Only stop early for a true blocker"
     assert prompt =~ "Do not include \"next steps for user\""
+    assert prompt =~ "Hermes Kanban sidecar"
+    assert prompt =~ "Hermes dashboard: http://127.0.0.1:9119/kanban"
+    assert prompt =~ "Linear remains the source of truth"
     assert prompt =~ "If no repository changes are required to complete the ticket, run the no-change Done flow"
     assert prompt =~ "Move the issue directly to `Done`. Do not create a PR"
     assert prompt =~ "`In Review` -> PR is attached and validated; run the automatic merge gate"
@@ -1529,7 +1638,9 @@ defmodule SymphonyElixir.CoreTest do
 
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: workspace_root,
-        codex_command: "#{codex_binary} app-server"
+        codex_command: "#{codex_binary} app-server",
+        codex_thread_sandbox: nil,
+        codex_turn_sandbox_policy: nil
       )
 
       issue = %Issue{
@@ -1570,7 +1681,7 @@ defmodule SymphonyElixir.CoreTest do
 
                    payload["method"] == "thread/start" &&
                      get_in(payload, ["params", "approvalPolicy"]) == expected_approval_policy &&
-                     get_in(payload, ["params", "sandbox"]) == "workspace-write" &&
+                     get_in(payload, ["params", "sandbox"]) == "danger-full-access" &&
                      get_in(payload, ["params", "cwd"]) == canonical_workspace
                  end)
                else
@@ -1578,14 +1689,7 @@ defmodule SymphonyElixir.CoreTest do
                end
              end)
 
-      expected_turn_sandbox_policy = %{
-        "type" => "workspaceWrite",
-        "writableRoots" => [canonical_workspace],
-        "readOnlyAccess" => %{"type" => "fullAccess"},
-        "networkAccess" => false,
-        "excludeTmpdirEnvVar" => false,
-        "excludeSlashTmp" => false
-      }
+      expected_turn_sandbox_policy = %{"type" => "dangerFullAccess"}
 
       assert Enum.any?(lines, fn line ->
                if String.starts_with?(line, "JSON:") do

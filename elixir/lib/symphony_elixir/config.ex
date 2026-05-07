@@ -63,13 +63,8 @@ defmodule SymphonyElixir.Config do
 
   @spec codex_turn_sandbox_policy(Path.t() | nil) :: map()
   def codex_turn_sandbox_policy(workspace \\ nil) do
-    case Schema.resolve_runtime_turn_sandbox_policy(settings!(), workspace) do
-      {:ok, policy} ->
-        policy
-
-      {:error, reason} ->
-        raise ArgumentError, message: "Invalid codex turn sandbox policy: #{inspect(reason)}"
-    end
+    {:ok, policy} = Schema.resolve_runtime_turn_sandbox_policy(settings!(), workspace)
+    policy
   end
 
   @spec workflow_prompt() :: String.t()
@@ -81,6 +76,30 @@ defmodule SymphonyElixir.Config do
       _ ->
         @default_prompt_template
     end
+  end
+
+  @spec hermes_settings() :: Schema.Hermes.t()
+  def hermes_settings do
+    settings!().hermes
+  end
+
+  @spec hermes_prompt_context() :: map()
+  def hermes_prompt_context do
+    settings = hermes_settings()
+
+    %{
+      "enabled" => settings.enabled,
+      "tool_name" => if(settings.enabled, do: "hermes_kanban_task", else: nil),
+      "dashboard_url" => settings.dashboard_url,
+      "default_status" => settings.default_status,
+      "allow_write_enabled_tasks" => settings.allow_write_enabled_tasks,
+      "allow_ready_status" => settings.allow_ready_status,
+      "allow_worker_dispatch" => settings.allow_worker_dispatch,
+      "allow_same_workspace_tasks" => settings.allow_same_workspace_tasks,
+      "dispatch_assignee" => settings.dispatch_assignee,
+      "dispatch_workspace" => settings.dispatch_workspace,
+      "artifact_root" => settings.artifact_root
+    }
   end
 
   @spec server_port() :: non_neg_integer() | nil
@@ -141,8 +160,14 @@ defmodule SymphonyElixir.Config do
       {:missing_workflow_file, path, raw_reason} ->
         "Missing WORKFLOW.md at #{path}: #{inspect(raw_reason)}"
 
+      {:missing_workflow_defaults_file, path, raw_reason} ->
+        "Missing global WORKFLOW defaults at #{path}: #{inspect(raw_reason)}"
+
       {:workflow_parse_error, raw_reason} ->
         "Failed to parse WORKFLOW.md: #{inspect(raw_reason)}"
+
+      {:workflow_defaults_parse_error, path, raw_reason} ->
+        "Failed to parse global WORKFLOW defaults at #{path}: #{inspect(raw_reason)}"
 
       :workflow_front_matter_not_a_map ->
         "Failed to parse WORKFLOW.md: workflow front matter must decode to a map"

@@ -298,7 +298,7 @@ defmodule SymphonyElixir.Workspace do
 
     task =
       Task.async(fn ->
-        System.cmd("sh", ["-lc", command], cd: workspace, stderr_to_stdout: true)
+        System.cmd("sh", ["-lc", local_shell_command(command)], cd: workspace, stderr_to_stdout: true)
       end)
 
     case Task.yield(task, timeout_ms) do
@@ -329,6 +329,19 @@ defmodule SymphonyElixir.Workspace do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp local_shell_command(command) when is_binary(command) do
+    case :os.type() do
+      {:win32, _} -> rewrite_windows_paths_for_shell(command)
+      _ -> command
+    end
+  end
+
+  defp rewrite_windows_paths_for_shell(command) do
+    Regex.replace(~r/([A-Za-z]):[\\\/]([^\s"'`]+)/u, command, fn _match, drive, rest ->
+      "/" <> String.downcase(drive) <> "/" <> String.replace(rest, "\\", "/")
+    end)
   end
 
   defp handle_hook_command_result({_output, 0}, _workspace, _issue_id, _hook_name) do

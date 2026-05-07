@@ -5,6 +5,8 @@ defmodule SymphonyElixirWeb.Layouts do
 
   use Phoenix.Component
 
+  alias SymphonyElixirWeb.StaticAssets
+
   @spec root(map()) :: Phoenix.LiveView.Rendered.t()
   def root(assigns) do
     assigns = assign(assigns, :csrf_token, Plug.CSRFProtection.get_csrf_token())
@@ -36,7 +38,8 @@ defmodule SymphonyElixirWeb.Layouts do
             window.liveSocket = liveSocket;
           });
         </script>
-        <link rel="stylesheet" href="/dashboard.css" />
+        <link rel="stylesheet" href={StaticAssets.asset_path("/dashboard.css")} />
+        <script defer src={StaticAssets.asset_path("/dashboard.js")}></script>
       </head>
       <body>
         {@inner_content}

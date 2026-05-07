@@ -83,10 +83,7 @@ defmodule SymphonyElixir.Codex.AppServer do
       ) do
     on_message = Keyword.get(opts, :on_message, &default_on_message/1)
 
-    tool_executor =
-      Keyword.get(opts, :tool_executor, fn tool, arguments ->
-        DynamicTool.execute(tool, arguments)
-      end)
+    tool_executor = tool_executor(opts, workspace, issue)
 
     case start_turn(port, thread_id, prompt, issue, workspace, approval_policy, turn_sandbox_policy) do
       {:ok, turn_id} ->
@@ -139,6 +136,21 @@ defmodule SymphonyElixir.Codex.AppServer do
     end
   end
 
+  defp tool_executor(opts, workspace, issue) do
+    context = [workspace: workspace, issue: issue]
+
+    case Keyword.get(opts, :tool_executor) do
+      nil ->
+        fn tool, arguments -> DynamicTool.execute(tool, arguments, context) end
+
+      executor when is_function(executor, 3) ->
+        fn tool, arguments -> executor.(tool, arguments, context) end
+
+      executor ->
+        executor
+    end
+  end
+
   @spec stop_session(session()) :: :ok
   def stop_session(%{port: port}) when is_port(port) do
     stop_port(port)
@@ -187,7 +199,7 @@ defmodule SymphonyElixir.Codex.AppServer do
   end
 
   defp start_port(workspace, nil) do
-    executable = System.find_executable("bash")
+    executable = bash_executable()
 
     if is_nil(executable) do
       {:error, :bash_not_found}
@@ -199,7 +211,7 @@ defmodule SymphonyElixir.Codex.AppServer do
             :binary,
             :exit_status,
             :stderr_to_stdout,
-            args: [~c"-lc", String.to_charlist(Config.settings!().codex.command)],
+            args: [~c"-lc", Config.settings!().codex.command |> local_launch_command() |> String.to_charlist()],
             cd: String.to_charlist(workspace),
             line: @port_line_bytes
           ]
@@ -212,6 +224,57 @@ defmodule SymphonyElixir.Codex.AppServer do
   defp start_port(workspace, worker_host) when is_binary(worker_host) do
     remote_command = remote_launch_command(workspace)
     SSH.start_port(worker_host, remote_command, line: @port_line_bytes)
+  end
+
+  defp bash_executable do
+    case :os.type() do
+      {:win32, _} ->
+        git_bash = "C:\\Program Files\\Git\\bin\\bash.exe"
+
+        if File.exists?(git_bash) do
+          git_bash
+        else
+          System.find_executable("bash")
+        end
+
+      _ ->
+        System.find_executable("bash")
+    end
+  end
+
+  defp local_launch_command(command) when is_binary(command) do
+    case :os.type() do
+      {:win32, _} -> rewrite_leading_windows_path(command)
+      _ -> command
+    end
+  end
+
+  defp rewrite_leading_windows_path(command) do
+    cond do
+      captures = Regex.run(~r/^"([A-Za-z]:[\\\/][^"]+)"(.*)$/u, command, capture: :all_but_first) ->
+        [path, rest] = captures
+        shell_escape(windows_path_to_msys(path)) <> rest
+
+      captures = Regex.run(~r/^'([A-Za-z]:[\\\/][^']+)'(.*)$/u, command, capture: :all_but_first) ->
+        [path, rest] = captures
+        shell_escape(windows_path_to_msys(path)) <> rest
+
+      captures = Regex.run(~r/^([A-Za-z]:[\\\/]\S*)(.*)$/u, command, capture: :all_but_first) ->
+        [path, rest] = captures
+        shell_escape(windows_path_to_msys(path)) <> rest
+
+      true ->
+        command
+    end
+  end
+
+  defp windows_path_to_msys(<<drive::binary-size(1), ":", rest::binary>>) do
+    normalized =
+      rest
+      |> String.replace("\\", "/")
+      |> String.trim_leading("/")
+
+    "/" <> String.downcase(drive) <> "/" <> normalized
   end
 
   defp remote_launch_command(workspace) when is_binary(workspace) do

@@ -10,11 +10,12 @@ defmodule SymphonyElixir.CLI do
 
   @type ensure_started_result :: {:ok, [atom()]} | {:error, term()}
   @type deps :: %{
-          file_regular?: (String.t() -> boolean()),
-          set_workflow_file_path: (String.t() -> :ok | {:error, term()}),
-          set_logs_root: (String.t() -> :ok | {:error, term()}),
-          set_server_port_override: (non_neg_integer() | nil -> :ok | {:error, term()}),
-          ensure_all_started: (-> ensure_started_result())
+          required(:file_regular?) => (String.t() -> boolean()),
+          required(:set_workflow_file_path) => (String.t() -> :ok | {:error, term()}),
+          required(:set_logs_root) => (String.t() -> :ok | {:error, term()}),
+          required(:set_server_port_override) => (non_neg_integer() | nil -> :ok | {:error, term()}),
+          required(:ensure_all_started) => (-> ensure_started_result()),
+          optional(:set_global_workflow_defaults_file_path) => (String.t() | nil -> :ok | {:error, term()})
         }
 
   @spec main([String.t()]) :: no_return()
@@ -36,14 +37,14 @@ defmodule SymphonyElixir.CLI do
         with :ok <- require_guardrails_acknowledgement(opts),
              :ok <- maybe_set_logs_root(opts, deps),
              :ok <- maybe_set_server_port(opts, deps) do
-          run(Path.expand("WORKFLOW.md"), deps)
+          run(Path.expand("WORKFLOW.md"), deps, global_defaults_path: nil)
         end
 
       {opts, [workflow_path], []} ->
         with :ok <- require_guardrails_acknowledgement(opts),
              :ok <- maybe_set_logs_root(opts, deps),
              :ok <- maybe_set_server_port(opts, deps) do
-          run(workflow_path, deps)
+          run(workflow_path, deps, global_defaults_path: SymphonyElixir.Workflow.default_global_defaults_file_path())
         end
 
       _ ->
@@ -53,10 +54,16 @@ defmodule SymphonyElixir.CLI do
 
   @spec run(String.t(), deps()) :: :ok | {:error, String.t()}
   def run(workflow_path, deps) do
+    run(workflow_path, deps, global_defaults_path: nil)
+  end
+
+  @spec run(String.t(), deps(), keyword()) :: :ok | {:error, String.t()}
+  def run(workflow_path, deps, opts) do
     expanded_path = Path.expand(workflow_path)
 
     if deps.file_regular?.(expanded_path) do
       :ok = deps.set_workflow_file_path.(expanded_path)
+      :ok = maybe_set_global_workflow_defaults(expanded_path, opts, deps)
 
       case deps.ensure_all_started.() do
         {:ok, _started_apps} ->
@@ -80,6 +87,7 @@ defmodule SymphonyElixir.CLI do
     %{
       file_regular?: &File.regular?/1,
       set_workflow_file_path: &SymphonyElixir.Workflow.set_workflow_file_path/1,
+      set_global_workflow_defaults_file_path: &SymphonyElixir.Workflow.set_global_defaults_file_path/1,
       set_logs_root: &set_logs_root/1,
       set_server_port_override: &set_server_port_override/1,
       ensure_all_started: fn -> Application.ensure_all_started(:symphony_elixir) end
@@ -99,6 +107,25 @@ defmodule SymphonyElixir.CLI do
         else
           :ok = deps.set_logs_root.(Path.expand(logs_root))
         end
+    end
+  end
+
+  defp maybe_set_global_workflow_defaults(workflow_path, opts, deps) do
+    setter = Map.get(deps, :set_global_workflow_defaults_file_path, fn _path -> :ok end)
+    defaults_path = Keyword.get(opts, :global_defaults_path)
+
+    cond do
+      !is_binary(defaults_path) ->
+        setter.(nil)
+
+      Path.expand(defaults_path) == workflow_path ->
+        setter.(nil)
+
+      deps.file_regular?.(defaults_path) ->
+        setter.(Path.expand(defaults_path))
+
+      true ->
+        setter.(nil)
     end
   end
 

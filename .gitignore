@@ -1,0 +1,5 @@
+AGENTS.override.md
+.env
+!.env.sample
+.codex/environments/
+.worktrees/

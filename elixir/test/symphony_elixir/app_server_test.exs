@@ -960,6 +960,129 @@ defmodule SymphonyElixir.AppServerTest do
     end
   end
 
+  test "app server advertises Hermes tool and passes workspace issue context to tool executor" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-app-server-hermes-tool-call-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      workspace = Path.join(workspace_root, "MT-HERMES")
+      codex_binary = Path.join(test_root, "fake-codex")
+      trace_file = Path.join(test_root, "codex-hermes-tool-call.trace")
+      previous_trace = System.get_env("SYMP_TEST_CODEx_TRACE")
+
+      on_exit(fn ->
+        if is_binary(previous_trace) do
+          System.put_env("SYMP_TEST_CODEx_TRACE", previous_trace)
+        else
+          System.delete_env("SYMP_TEST_CODEx_TRACE")
+        end
+      end)
+
+      System.put_env("SYMP_TEST_CODEx_TRACE", trace_file)
+      File.mkdir_p!(workspace)
+
+      File.write!(codex_binary, """
+      #!/bin/sh
+      trace_file="${SYMP_TEST_CODEx_TRACE:-/tmp/codex-hermes-tool-call.trace}"
+      count=0
+      while IFS= read -r line; do
+        count=$((count + 1))
+        printf 'JSON:%s\\n' "$line" >> "$trace_file"
+
+        case "$count" in
+          1)
+            printf '%s\\n' '{"id":1,"result":{}}'
+            ;;
+          2)
+            ;;
+          3)
+            printf '%s\\n' '{"id":2,"result":{"thread":{"id":"thread-hermes"}}}'
+            ;;
+          4)
+            printf '%s\\n' '{"id":3,"result":{"turn":{"id":"turn-hermes"}}}'
+            printf '%s\\n' '{"id":104,"method":"item/tool/call","params":{"name":"hermes_kanban_task","callId":"call-hermes","threadId":"thread-hermes","turnId":"turn-hermes","arguments":{"title":"Track sidecar","body":"Create tracking task."}}}'
+            ;;
+          5)
+            printf '%s\\n' '{"method":"turn/completed"}'
+            exit 0
+            ;;
+          *)
+            exit 0
+            ;;
+        esac
+      done
+      """)
+
+      File.chmod!(codex_binary, 0o755)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        codex_command: "#{codex_binary} app-server",
+        hermes_enabled: true
+      )
+
+      issue = %Issue{
+        id: "issue-hermes-tool-call",
+        identifier: "MT-HERMES",
+        title: "Hermes tool call",
+        description: "Ensure context reaches tool executor",
+        state: "In Progress",
+        url: "https://example.org/issues/MT-HERMES",
+        labels: ["backend"]
+      }
+
+      test_pid = self()
+
+      tool_executor = fn tool, arguments, context ->
+        send(test_pid, {:tool_called, tool, arguments, context})
+
+        %{
+          "success" => true,
+          "contentItems" => [
+            %{
+              "type" => "inputText",
+              "text" => ~s({"task_id":"task-hermes"})
+            }
+          ]
+        }
+      end
+
+      assert {:ok, _result} =
+               AppServer.run(workspace, "Handle Hermes tool calls", issue, tool_executor: tool_executor)
+
+      assert_received {:tool_called, "hermes_kanban_task", %{"title" => "Track sidecar", "body" => "Create tracking task."}, context}
+
+      assert context[:workspace] == Path.expand(workspace)
+      assert context[:issue].identifier == "MT-HERMES"
+
+      trace = File.read!(trace_file)
+      lines = String.split(trace, "\n", trim: true)
+
+      assert Enum.any?(lines, fn line ->
+               if String.starts_with?(line, "JSON:") do
+                 payload =
+                   line
+                   |> String.trim_leading("JSON:")
+                   |> Jason.decode!()
+
+                 payload["id"] == 2 and
+                   ["linear_graphql", "hermes_kanban_task"] ==
+                     payload
+                     |> get_in(["params", "dynamicTools"])
+                     |> Enum.map(& &1["name"])
+               else
+                 false
+               end
+             end)
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
   test "app server emits tool_call_failed for supported tool failures" do
     test_root =
       Path.join(
@@ -1366,14 +1489,7 @@ defmodule SymphonyElixir.AppServerTest do
       assert argv_line =~ "exec "
       assert argv_line =~ "fake-remote-codex app-server"
 
-      expected_turn_policy = %{
-        "type" => "workspaceWrite",
-        "writableRoots" => [remote_workspace],
-        "readOnlyAccess" => %{"type" => "fullAccess"},
-        "networkAccess" => false,
-        "excludeTmpdirEnvVar" => false,
-        "excludeSlashTmp" => false
-      }
+      expected_turn_policy = %{"type" => "dangerFullAccess"}
 
       assert Enum.any?(lines, fn line ->
                if String.starts_with?(line, "JSON:") do

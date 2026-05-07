@@ -398,8 +398,18 @@ defmodule SymphonyElixir.Linear.Client do
     Req.post(Config.settings!().tracker.endpoint,
       headers: headers,
       json: payload,
-      connect_options: [timeout: 30_000]
+      connect_options: linear_connect_options()
     )
+  end
+
+  defp linear_connect_options do
+    case System.get_env("SYMPHONY_CACERTFILE") do
+      path when is_binary(path) and path != "" ->
+        [timeout: 30_000, transport_opts: [cacertfile: path]]
+
+      _ ->
+        [timeout: 30_000]
+    end
   end
 
   defp decode_linear_response(%{"data" => %{"issues" => %{"nodes" => nodes}}}, assignee_filter) do

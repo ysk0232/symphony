@@ -299,6 +299,14 @@ Loader behavior:
 
 - If the file cannot be read, return `missing_workflow_file` error.
 - The workflow file is expected to be repository-owned and version-controlled.
+- When an explicit custom workflow path is selected, implementations MAY load a separate global
+  workflow defaults file. The Elixir implementation uses its own source-directory `WORKFLOW.md` as
+  that global defaults file when it exists and is not the selected workflow file.
+- Global workflow defaults MUST be applied through a documented allowlist. The Elixir
+  implementation currently inherits only the top-level `hermes` object from global defaults.
+  Repository-specific `tracker`, `workspace`, `hooks`, `codex`, and prompt body content MUST NOT be
+  inherited from global defaults.
+- Selected workflow config values override global defaults using recursive map merge semantics.
 
 ### 5.2 File Format
 
@@ -333,6 +341,7 @@ Top-level keys:
 - `hooks`
 - `agent`
 - `codex`
+- `hermes`
 
 Unknown keys SHOULD be ignored for forward compatibility.
 
@@ -454,6 +463,60 @@ fields locally if they want stricter startup checks.
   - Default: `300000` (5 minutes)
   - If `<= 0`, stall detection is disabled.
 
+#### 5.3.7 `hermes` (object, OPTIONAL extension)
+
+Fields:
+
+- `enabled` (boolean)
+  - Default: `false`.
+  - When true, implementations MAY advertise a Hermes Kanban client-side tool.
+- `transport` (string)
+  - Default: `auto`.
+  - Supported values: `auto`, `wsl`, `direct`.
+- `hermes_bin` (string)
+  - Default: `/home/ysk/.local/bin/hermes`.
+  - On Windows with `transport: auto` or `wsl`, implementations SHOULD invoke this through
+    `wsl.exe` rather than assuming a native Windows `hermes` executable.
+- `dashboard_url` (string)
+  - Default: `http://127.0.0.1:9119/kanban`.
+- `default_status` (string)
+  - Default: `triage`.
+  - Supported values: `triage`, `ready`.
+- `allow_write_enabled_tasks` (boolean)
+  - Default: `false`.
+- `allow_ready_status` (boolean)
+  - Default: `false`.
+- `allow_worker_dispatch` (boolean)
+  - Default: `false`.
+- `allow_same_workspace_tasks` (boolean)
+  - Default: `false`.
+- `dispatch_assignee` (string, OPTIONAL)
+  - Default: unset.
+- `dispatch_workspace` (string)
+  - Default: `worktree`.
+  - Supported values: `scratch`, `worktree`, or `dir:<path>`.
+- `artifact_root` (string)
+  - Default: `~/.cache/symphony/hermes-artifacts`.
+- If `default_status` is `ready`, both `allow_ready_status` and `allow_worker_dispatch` MUST be
+  true.
+
+Hermes integration policy:
+
+- Linear remains the source of truth for issue state, workpad progress, PR workflow, and final
+  handoff.
+- Hermes Kanban is a sidecar tracking/history surface for auxiliary work and durable follow-up
+  context.
+- Implementations MUST NOT dispatch Hermes workers, create ready tasks, or create write-enabled
+  tasks unless the workflow config explicitly allows that behavior.
+- Implementations MUST reject ready task creation unless the request uses a patch-artifact handoff
+  mode, an assignee is supplied by the request or workflow config, and worker dispatch is explicitly
+  enabled.
+- Implementations SHOULD keep Hermes worker execution in a Hermes-owned isolated workspace or
+  worktree. Hermes MUST NOT directly edit the Symphony workspace unless same-workspace tasks are
+  explicitly enabled.
+- Implementations MUST reject Hermes task bodies that include obvious secrets, credentials, auth
+  files, or raw private logs.
+
 ### 5.4 Prompt Template Contract
 
 The Markdown body of `WORKFLOW.md` is the per-issue prompt template.
@@ -471,6 +534,11 @@ Template input variables:
 - `attempt` (integer or null)
   - `null`/absent on first attempt.
   - Integer on retry or continuation run.
+- `hermes` (object)
+  - Sidecar Kanban settings safe to expose to the prompt, including `enabled`, `tool_name`,
+    `dashboard_url`, `default_status`, `allow_write_enabled_tasks`, `allow_ready_status`,
+    `allow_worker_dispatch`, `allow_same_workspace_tasks`, `dispatch_assignee`,
+    `dispatch_workspace`, and `artifact_root`.
 
 Fallback prompt behavior:
 
@@ -484,7 +552,9 @@ Fallback prompt behavior:
 Error classes:
 
 - `missing_workflow_file`
+- `missing_workflow_defaults_file`
 - `workflow_parse_error`
+- `workflow_defaults_parse_error`
 - `workflow_front_matter_not_a_map`
 - `template_parse_error` (during prompt rendering)
 - `template_render_error` (unknown variable/filter, invalid interpolation)
@@ -502,9 +572,11 @@ Configuration is resolved in this order:
 
 1. Select the workflow file path (explicit runtime setting, otherwise cwd default).
 2. Parse YAML front matter into a raw config map.
-3. Apply built-in defaults for missing OPTIONAL fields.
-4. Resolve `$VAR_NAME` indirection only for config values that explicitly contain `$VAR_NAME`.
-5. Coerce and validate typed values.
+3. If a global workflow defaults file is configured, parse its YAML front matter and merge only
+   allowlisted global defaults into the selected workflow config.
+4. Apply built-in defaults for missing OPTIONAL fields.
+5. Resolve `$VAR_NAME` indirection only for config values that explicitly contain `$VAR_NAME`.
+6. Coerce and validate typed values.
 
 Environment variables do not globally override YAML values. They are used only when a config value
 explicitly references them.
@@ -524,6 +596,8 @@ Value coercion semantics:
 Dynamic reload is REQUIRED:
 
 - The software MUST detect `WORKFLOW.md` changes.
+- If a selected workflow depends on a global defaults file, the software SHOULD detect changes to
+  that defaults file and re-apply the effective config without restart.
 - On change, it MUST re-read and re-apply workflow config and prompt template without restart.
 - The software MUST attempt to adjust live behavior to the new config (for example polling
   cadence, concurrency limits, active/terminal states, codex settings, workspace paths/hooks, and
@@ -591,6 +665,10 @@ not require recognizing or validating extension fields unless that extension is 
 - `codex.approval_policy`: Codex `AskForApproval` value, default implementation-defined
 - `codex.thread_sandbox`: Codex `SandboxMode` value, default implementation-defined
 - `codex.turn_sandbox_policy`: Codex `SandboxPolicy` value, default implementation-defined
+  - The Elixir implementation defaults omitted sandbox fields to
+    `danger-full-access` / `{"type":"dangerFullAccess"}` so issue agents can
+    create branches and pull requests unless a workflow opts into a stricter
+    policy.
 - `codex.turn_timeout_ms`: integer, default `3600000`
 - `codex.read_timeout_ms`: integer, default `5000`
 - `codex.stall_timeout_ms`: integer, default `300000`
@@ -1047,7 +1125,7 @@ Unsupported dynamic tool calls:
 Optional client-side tool extension:
 
 - An implementation MAY expose a limited set of client-side tools to the app-server session.
-- Current standardized optional tool: `linear_graphql`.
+- Current standardized optional tools: `linear_graphql`, `hermes_kanban_task`.
 - If implemented, supported tools SHOULD be advertised to the app-server session during startup
   using the protocol mechanism supported by the targeted Codex app-server version.
 - Unsupported tool names SHOULD still return a failure result using the targeted protocol and
@@ -1085,6 +1163,49 @@ Optional client-side tool extension:
   - invalid input, missing auth, or transport failure -> `success=false` with an error payload
 - Return the GraphQL response or error payload as structured tool output that the model can inspect
   in-session.
+
+`hermes_kanban_task` extension contract:
+
+- Purpose: create a Hermes Kanban sidecar tracking task while keeping Linear as the source of truth
+  for issue state and PR workflow.
+- Availability: only when `hermes.enabled == true`.
+- Preferred input shape:
+
+  ```json
+  {
+    "title": "short task title",
+    "body": "task request body",
+    "target": "optional target path or workstream",
+    "board": "optional explicit board slug",
+    "mode": "read-only",
+    "status": "triage",
+    "verify_commands": ["optional evidence checks"],
+    "priority": 0,
+    "idempotency_key": "optional stable dedup key"
+  }
+  ```
+
+- `title` and `body` MUST be non-empty strings.
+- `mode` defaults to `read-only`. Supported values are `read-only`, `patch-artifact`, and
+  `write-enabled`.
+- `patch-artifact` MUST be rejected unless `hermes.allow_worker_dispatch == true`; when accepted,
+  implementations SHOULD pass `hermes.dispatch_workspace` to Hermes so the worker runs in an
+  isolated workspace/worktree and returns a patch artifact for Symphony to review.
+- `write-enabled` MUST be rejected unless `hermes.allow_write_enabled_tasks == true`.
+- `write-enabled` against the current Symphony workspace MUST also be rejected unless
+  `hermes.allow_same_workspace_tasks == true`.
+- `status` defaults to `hermes.default_status`; `ready` MUST be rejected unless
+  `hermes.allow_ready_status == true`, `hermes.allow_worker_dispatch == true`, `mode` is
+  `patch-artifact`, and an assignee is provided by the request or `hermes.dispatch_assignee`.
+- If no board is provided, implementations SHOULD infer a repo/workstream board from the target or
+  workspace rather than creating one board per agent thread.
+- If no idempotency key is provided, implementations SHOULD derive a stable key from the issue,
+  board, title, body, target, mode, and status.
+- Tool result semantics:
+  - task creation succeeds -> `success=true` with board, task id, title, status, dashboard URL, and
+    idempotency key.
+  - invalid input, disabled integration, policy rejection, or Hermes transport failure ->
+    `success=false` with a structured error payload.
 
 User-input-required policy:
 
@@ -1400,6 +1521,7 @@ Minimum endpoints:
         {
           "issue_id": "abc123",
           "issue_identifier": "MT-649",
+          "issue_title": "Fix flaky checkout recovery",
           "state": "In Progress",
           "session_id": "thread-1-turn-1",
           "turn_count": 7,
@@ -1453,6 +1575,7 @@ Minimum endpoints:
       "running": {
         "session_id": "thread-1-turn-1",
         "turn_count": 7,
+        "issue_title": "Fix flaky checkout recovery",
         "state": "In Progress",
         "started_at": "2026-02-24T20:10:12Z",
         "last_event": "notification",
@@ -1501,6 +1624,43 @@ Minimum endpoints:
       "coalesced": false,
       "requested_at": "2026-02-24T20:15:30Z",
       "operations": ["poll", "reconcile"]
+    }
+    ```
+
+- `POST /api/v1/openai/rate-limit-probe`
+  - Uses the server-side `OPENAI_API_KEY` from the process environment or local `.env` for a
+    one-shot OpenAI probe and returns the response rate-limit headers in dashboard-friendly JSON.
+  - Implementations MUST NOT persist, log, echo, or accept the OpenAI API key from the browser.
+  - `.env` MUST be excluded from version control. `.env.sample` documents the expected keys and
+    is safe to version.
+  - Suggested request body:
+
+    ```json
+    {
+      "organization": "org_...",
+      "project": "proj_..."
+    }
+    ```
+
+  - Suggested response shape:
+
+    ```json
+    {
+      "rate_limits": {
+        "limit_id": "openai-api-response-headers",
+        "limit_name": "OpenAI response headers",
+        "source": "GET /v1/models",
+        "requests": {
+          "limit": 60,
+          "remaining": 59,
+          "reset_at": "1s"
+        },
+        "tokens": {
+          "limit": 150000,
+          "remaining": 149984,
+          "reset_at": "6m0s"
+        }
+      }
     }
     ```
 

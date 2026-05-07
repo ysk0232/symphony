@@ -5,9 +5,32 @@ defmodule SymphonyElixir.ExtensionsTest do
   import Phoenix.LiveViewTest
 
   alias SymphonyElixir.Linear.Adapter
+  alias SymphonyElixir.OpenAI.Credentials
+  alias SymphonyElixir.OpenAI.RateLimitProbe
   alias SymphonyElixir.Tracker.Memory
 
   @endpoint SymphonyElixirWeb.Endpoint
+
+  setup do
+    previous_api_key = System.get_env("OPENAI_API_KEY")
+    previous_organization = System.get_env("OPENAI_ORGANIZATION_ID")
+    previous_project = System.get_env("OPENAI_PROJECT_ID")
+    previous_base_url = System.get_env("OPENAI_BASE_URL")
+
+    System.delete_env("OPENAI_API_KEY")
+    System.delete_env("OPENAI_ORGANIZATION_ID")
+    System.delete_env("OPENAI_PROJECT_ID")
+    System.delete_env("OPENAI_BASE_URL")
+
+    on_exit(fn ->
+      restore_env("OPENAI_API_KEY", previous_api_key)
+      restore_env("OPENAI_ORGANIZATION_ID", previous_organization)
+      restore_env("OPENAI_PROJECT_ID", previous_project)
+      restore_env("OPENAI_BASE_URL", previous_base_url)
+    end)
+
+    :ok
+  end
 
   defmodule FakeLinearClient do
     def fetch_candidate_issues do
@@ -347,6 +370,7 @@ defmodule SymphonyElixir.ExtensionsTest do
                %{
                  "issue_id" => "issue-http",
                  "issue_identifier" => "MT-HTTP",
+                 "issue_title" => "Render dashboard title",
                  "state" => "In Progress",
                  "worker_host" => nil,
                  "workspace_path" => nil,
@@ -376,7 +400,7 @@ defmodule SymphonyElixir.ExtensionsTest do
                "total_tokens" => 12,
                "seconds_running" => 42.5
              },
-             "rate_limits" => %{"primary" => %{"remaining" => 11}}
+             "rate_limits" => %{"primary" => %{"limit" => 100, "remaining" => 11}}
            }
 
     conn = get(build_conn(), "/api/v1/MT-HTTP")
@@ -396,6 +420,7 @@ defmodule SymphonyElixir.ExtensionsTest do
                "workspace_path" => nil,
                "session_id" => "thread-http",
                "turn_count" => 7,
+               "issue_title" => "Render dashboard title",
                "state" => "In Progress",
                "started_at" => issue_payload["running"]["started_at"],
                "last_event" => "notification",
@@ -425,6 +450,179 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     assert %{"queued" => true, "coalesced" => false, "operations" => ["poll", "reconcile"]} =
              json_response(conn, 202)
+
+    assert json_response(post(build_conn(), "/api/v1/openai/rate-limit-probe", %{}), 400) ==
+             %{
+               "error" => %{
+                 "code" => "missing_api_key",
+                 "message" => "Set OPENAI_API_KEY in .env or the process environment"
+               }
+             }
+  end
+
+  test "openai credentials resolve from env file without requiring browser secrets" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-openai-env-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(test_root)
+    env_path = Path.join(test_root, ".env")
+
+    File.write!(env_path, """
+    OPENAI_API_KEY=sk-env-file
+    OPENAI_ORGANIZATION_ID=org_env
+    OPENAI_PROJECT_ID=proj_env
+    OPENAI_BASE_URL=https://example.test/
+    """)
+
+    previous_api_key = System.get_env("OPENAI_API_KEY")
+    previous_organization = System.get_env("OPENAI_ORGANIZATION_ID")
+    previous_project = System.get_env("OPENAI_PROJECT_ID")
+    previous_base_url = System.get_env("OPENAI_BASE_URL")
+
+    on_exit(fn ->
+      restore_env("OPENAI_API_KEY", previous_api_key)
+      restore_env("OPENAI_ORGANIZATION_ID", previous_organization)
+      restore_env("OPENAI_PROJECT_ID", previous_project)
+      restore_env("OPENAI_BASE_URL", previous_base_url)
+      File.rm_rf(test_root)
+    end)
+
+    System.delete_env("OPENAI_API_KEY")
+    System.delete_env("OPENAI_ORGANIZATION_ID")
+    System.delete_env("OPENAI_PROJECT_ID")
+    System.delete_env("OPENAI_BASE_URL")
+
+    assert Credentials.from_environment(env_paths: [env_path]) == %{
+             "api_key" => "sk-env-file",
+             "organization" => "org_env",
+             "project" => "proj_env",
+             "base_url" => "https://example.test/"
+           }
+  end
+
+  test "openai rate-limit probe formats response headers without exposing credentials" do
+    payload =
+      RateLimitProbe.payload_from_headers(
+        %{
+          "x-request-id" => ["req_123"],
+          "x-ratelimit-limit-requests" => ["60"],
+          "x-ratelimit-remaining-requests" => ["59"],
+          "x-ratelimit-reset-requests" => ["1s"],
+          "x-ratelimit-limit-tokens" => ["150000"],
+          "x-ratelimit-remaining-tokens" => ["149984"],
+          "x-ratelimit-reset-tokens" => ["6m0s"]
+        },
+        status: 200
+      )
+
+    assert payload["limit_id"] == "openai-api-response-headers"
+    assert payload["source"] == "GET /v1/models"
+    assert payload["request_id"] == "req_123"
+    assert payload["requests"] == %{"limit" => 60, "remaining" => 59, "reset_at" => "1s"}
+
+    assert payload["tokens"] == %{
+             "limit" => 150_000,
+             "remaining" => 149_984,
+             "reset_at" => "6m0s"
+           }
+
+    refute inspect(payload) =~ "sk-"
+  end
+
+  test "openai rate-limit probe can surface headers from a 429 response" do
+    stub = {__MODULE__, :openai_429}
+
+    Req.Test.expect(stub, fn conn ->
+      assert conn.method == "GET"
+      assert conn.request_path == "/v1/models"
+
+      conn
+      |> Plug.Conn.put_resp_header("x-ratelimit-limit-requests", "60")
+      |> Plug.Conn.put_resp_header("x-ratelimit-remaining-requests", "0")
+      |> Plug.Conn.put_resp_header("x-ratelimit-reset-requests", "10s")
+      |> Plug.Conn.send_resp(429, ~s({"error":{"message":"rate limited"}}))
+    end)
+
+    assert {:ok, payload} =
+             RateLimitProbe.probe(
+               %{"api_key" => "sk-test"},
+               base_url: "https://api.openai.test",
+               req_options: [plug: {Req.Test, stub}]
+             )
+
+    assert payload["status"] == 429
+    assert payload["source"] == "GET /v1/models"
+    assert payload["requests"] == %{"limit" => 60, "remaining" => 0, "reset_at" => "10s"}
+    assert payload["probe_warning"] == "OpenAI request was rate limited."
+  end
+
+  test "openai rate-limit probe preserves 429 error details without exposing credentials" do
+    stub = {__MODULE__, :openai_429_details}
+
+    Req.Test.expect(stub, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        429,
+        Jason.encode!(%{
+          error: %{
+            code: "insufficient_quota",
+            type: "insufficient_quota",
+            message: "You exceeded your current quota."
+          }
+        })
+      )
+    end)
+
+    assert {:error, {:openai_error, 429, details}} =
+             RateLimitProbe.probe(
+               %{"api_key" => "sk-test"},
+               base_url: "https://api.openai.test",
+               req_options: [plug: {Req.Test, stub}]
+             )
+
+    assert details["openai_code"] == "insufficient_quota"
+    assert details["openai_type"] == "insufficient_quota"
+    assert details["detail"] == "You exceeded your current quota."
+    refute inspect(details) =~ "sk-test"
+  end
+
+  test "openai rate-limit probe reports fallback stage when embeddings probe is quota limited" do
+    stub = {__MODULE__, :openai_fallback_quota}
+
+    Req.Test.expect(stub, 2, fn
+      %{method: "GET", request_path: "/v1/models"} = conn ->
+        Req.Test.json(conn, %{"object" => "list", "data" => []})
+
+      %{method: "POST", request_path: "/v1/embeddings"} = conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(
+          429,
+          Jason.encode!(%{
+            error: %{
+              code: "insufficient_quota",
+              type: "insufficient_quota",
+              message: "You exceeded your current quota."
+            }
+          })
+        )
+    end)
+
+    assert {:error, {:openai_error, 429, details}} =
+             RateLimitProbe.probe(
+               %{"api_key" => "sk-test"},
+               base_url: "https://api.openai.test",
+               req_options: [plug: {Req.Test, stub}]
+             )
+
+    assert details["fallback_from"] == "GET /v1/models"
+    assert details["fallback_reason"] == "GET /v1/models did not return rate-limit headers."
+    assert details["probe_stage"] == "POST /v1/embeddings text-embedding-3-small"
+    assert details["openai_code"] == "insufficient_quota"
   end
 
   test "phoenix observability api preserves 405, 404, and unavailable behavior" do
@@ -495,10 +693,11 @@ defmodule SymphonyElixir.ExtensionsTest do
     start_test_endpoint(orchestrator: orchestrator_name, snapshot_timeout_ms: 50)
 
     html = html_response(get(build_conn(), "/"), 200)
-    assert html =~ "/dashboard.css"
+    assert html =~ ~r{/dashboard\.css\?v=[A-Za-z0-9_-]+}
     assert html =~ "/vendor/phoenix_html/phoenix_html.js"
     assert html =~ "/vendor/phoenix/phoenix.js"
     assert html =~ "/vendor/phoenix_live_view/phoenix_live_view.js"
+    assert html =~ ~r{/dashboard\.js\?v=[A-Za-z0-9_-]+}
     refute html =~ "/assets/app.js"
     refute html =~ "<style>"
 
@@ -541,9 +740,26 @@ defmodule SymphonyElixir.ExtensionsTest do
     {:ok, view, html} = live(build_conn(), "/")
     assert html =~ "Operations Dashboard"
     assert html =~ "MT-HTTP"
+    assert html =~ "Render dashboard title"
     assert html =~ "MT-RETRY"
     assert html =~ "rendered"
     assert html =~ "Runtime"
+    assert html =~ "OpenAI limit"
+    assert html =~ "Primary remaining"
+    assert html =~ "11"
+    assert html =~ "11.0% remaining"
+    assert html =~ "Reset time unavailable."
+    assert html =~ "rate-limit-bar"
+    assert html =~ ~s(id="rate-limit-grid")
+    assert html =~ ~s(data-rate-limit-grid)
+    assert html =~ "OPENAI_API_KEY"
+    assert html =~ ".env"
+    assert html =~ "表示クリア"
+    refute html =~ ~s(data-openai-api-key)
+    refute html =~ "Organization ID"
+    refute html =~ "Project ID"
+    assert html =~ ~s(id="openai-auth-panel")
+    assert html =~ ~s(phx-update="ignore")
     assert html =~ "Live"
     assert html =~ "Offline"
     assert html =~ "Copy ID"
@@ -560,6 +776,7 @@ defmodule SymphonyElixir.ExtensionsTest do
         %{
           issue_id: "issue-http",
           identifier: "MT-HTTP",
+          title: "Render dashboard title",
           state: "In Progress",
           session_id: "thread-http",
           turn_count: 8,
@@ -647,6 +864,18 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert dashboard_css.status == 200
     assert dashboard_css.body =~ ":root {"
 
+    dashboard_js = Req.get!("http://127.0.0.1:#{port}/dashboard.js")
+    assert dashboard_js.status == 200
+    assert dashboard_js.body =~ "rate-limit-probe"
+    assert dashboard_js.body =~ "pointerdown"
+    assert dashboard_js.body =~ "openaiFetching"
+    assert dashboard_js.body =~ "openaiProbeRateLimits"
+    assert dashboard_js.body =~ "not returned"
+    assert dashboard_js.body =~ "rate-limit-bar"
+    assert dashboard_js.body =~ "OPENAI_API_KEY"
+    assert dashboard_js.body =~ "表示クリア"
+    refute dashboard_js.body =~ "data-openai-api-key"
+
     phoenix_js = Req.get!("http://127.0.0.1:#{port}/vendor/phoenix/phoenix.js")
     assert phoenix_js.status == 200
     assert phoenix_js.body =~ "var Phoenix = (() => {"
@@ -676,7 +905,11 @@ defmodule SymphonyElixir.ExtensionsTest do
     endpoint_config =
       :symphony_elixir
       |> Application.get_env(SymphonyElixirWeb.Endpoint, [])
-      |> Keyword.merge(server: false, secret_key_base: String.duplicate("s", 64))
+      |> Keyword.merge(
+        server: false,
+        secret_key_base: String.duplicate("s", 64),
+        openai_env_paths: []
+      )
       |> Keyword.merge(overrides)
 
     Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, endpoint_config)
@@ -689,6 +922,7 @@ defmodule SymphonyElixir.ExtensionsTest do
         %{
           issue_id: "issue-http",
           identifier: "MT-HTTP",
+          title: "Render dashboard title",
           state: "In Progress",
           session_id: "thread-http",
           turn_count: 7,
@@ -712,7 +946,7 @@ defmodule SymphonyElixir.ExtensionsTest do
         }
       ],
       codex_totals: %{input_tokens: 4, output_tokens: 8, total_tokens: 12, seconds_running: 42.5},
-      rate_limits: %{"primary" => %{"remaining" => 11}}
+      rate_limits: %{"primary" => %{"remaining" => 11, "limit" => 100}}
     }
   end
 
