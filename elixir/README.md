@@ -40,8 +40,10 @@ Symphony stops the active agent for that issue and cleans up matching workspaces
    - To get your project's slug, right-click the project and copy its URL. The slug is part of the
      URL.
    - When creating a workflow based on this repo, note that it depends on non-standard Linear
-     issue statuses: "Rework", "Human Review", and "Merging". You can customize them in
-     Team Settings → Workflow in Linear.
+     issue statuses: "In Review", "Rework", "Human Review", and "Merging". `In Review`
+     is the automatic merge gate: when PR checks and required validation are green, Symphony
+     moves the issue to `Merging`, lands the PR, then moves the issue to `Done`.
+     You can customize statuses in Team Settings → Workflow in Linear.
 6. Follow the instructions below to install the required runtime dependencies and start the service.
 
 ## Prerequisites
