@@ -101,6 +101,8 @@ defmodule SymphonyElixir.CoreTest do
     assert Map.get(tracker, "kind") == "linear"
     assert is_binary(Map.get(tracker, "project_slug"))
     assert is_list(Map.get(tracker, "active_states"))
+    assert "In Review" in Map.get(tracker, "active_states")
+    assert "Merging" in Map.get(tracker, "active_states")
     assert is_list(Map.get(tracker, "terminal_states"))
 
     hooks = Map.get(config, "hooks", %{})
@@ -968,8 +970,11 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "This is an unattended orchestration session."
     assert prompt =~ "Only stop early for a true blocker"
     assert prompt =~ "Do not include \"next steps for user\""
+    assert prompt =~ "`In Review` -> PR is attached and validated; run the automatic merge gate"
+    assert prompt =~ "If the automatic merge gate passes, move the issue to `Merging`"
     assert prompt =~ "open and follow `.codex/skills/land/SKILL.md`"
     assert prompt =~ "Do not call `gh pr merge` directly"
+    assert prompt =~ "After merge is complete, move the issue to `Done`"
     assert prompt =~ "Continuation context:"
     assert prompt =~ "retry attempt #2"
   end
